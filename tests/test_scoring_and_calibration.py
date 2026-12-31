@@ -434,6 +434,37 @@ def test_calibrate_lfw_parser_defaults() -> None:
     assert args.data_home == Path(".cache/lfw")
 
 
+def test_load_lfw_dataset_passes_slice_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sklearn.datasets
+
+    captured: dict[str, object] = {}
+
+    class _DummyLFW:
+        images = np.zeros((2, 250, 250, 3), dtype=np.float32)
+        target = np.array([0, 1])
+
+    def _fake_fetch_lfw_people(**kwargs: object) -> _DummyLFW:
+        captured.update(kwargs)
+        return _DummyLFW()
+
+    monkeypatch.setattr(sklearn.datasets, "fetch_lfw_people", _fake_fetch_lfw_people)
+
+    data_home = tmp_path / "lfw_cache"
+    images, targets = calibrate_lfw.load_lfw_dataset(data_home=data_home)
+
+    assert data_home.is_dir()
+    assert images.shape == (2, 250, 250, 3)
+    assert targets.tolist() == [0, 1]
+    assert captured["data_home"] == str(data_home)
+    assert captured["min_faces_per_person"] == 2
+    assert captured["color"] is True
+    assert captured["resize"] == 1.0
+    assert "slice_" in captured and captured["slice_"] is None
+
+
 # ---------------------------------------------------------------------------
 # scripts/eval_families.py
 # ---------------------------------------------------------------------------
