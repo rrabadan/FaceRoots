@@ -1,4 +1,4 @@
-"""5-point affine face alignment to the canonical 112x112 ArcFace template."""
+"""5-point Umeyama similarity alignment to the canonical 112x112 ArcFace template."""
 
 from __future__ import annotations
 
@@ -21,23 +21,72 @@ ARCFACE_DST_LANDMARKS_112 = np.array(
 ALIGNED_SIZE = 112
 
 
-def align_face_112(image_rgb: np.ndarray, landmarks_5: np.ndarray) -> np.ndarray:
-    """Warp an RGB image using 5 facial landmarks into a (112, 112, 3) uint8 RGB crop."""
-    if image_rgb.ndim != 3 or image_rgb.shape[2] != 3:
-        raise ValueError(f"Expected (H, W, 3) RGB image, got shape {image_rgb.shape}")
-
-    src = np.asarray(landmarks_5, dtype=np.float32)
+def _validate_landmarks(landmarks_5: np.ndarray) -> np.ndarray:
+    """Validate and return 5-point facial landmarks as a contiguous float64 (5, 2) array."""
+    src = np.asarray(landmarks_5, dtype=np.float64)
     if src.shape != (5, 2):
         raise ValueError(f"Expected landmarks_5 shape (5, 2), got {src.shape}")
+    if not np.all(np.isfinite(src)):
+        raise ValueError("landmarks_5 must contain only finite coordinates")
+    return np.ascontiguousarray(src, dtype=np.float64)
 
-    transform, _ = cv2.estimateAffinePartial2D(
-        src,
-        ARCFACE_DST_LANDMARKS_112,
-        method=cv2.LMEDS,
-    )
-    if transform is None:
-        raise ValueError("Failed to estimate 5-point similarity transform for face alignment")
 
+def estimate_alignment_matrix(landmarks_5: np.ndarray) -> np.ndarray:
+    """Estimate the exact deterministic 2x3 Umeyama similarity transform to 112x112 template."""
+    src = _validate_landmarks(landmarks_5)
+    dst = np.asarray(ARCFACE_DST_LANDMARKS_112, dtype=np.float64)
+
+    src_mean = src.mean(axis=0)
+    dst_mean = dst.mean(axis=0)
+    src_demean = src - src_mean
+    dst_demean = dst - dst_mean
+
+    src_var = float(np.mean(np.sum(src_demean**2, axis=1)))
+    if not np.isfinite(src_var) or src_var <= 1e-8:
+        raise ValueError("Degenerate landmarks_5: points are coincident or zero-variance")
+
+    _, singular_values, _ = np.linalg.svd(src_demean, full_matrices=False)
+    if singular_values[0] <= 1e-8 or singular_values[1] <= 1e-6 * singular_values[0]:
+        raise ValueError("Degenerate landmarks_5: points are collinear")
+
+    cov = (dst_demean.T @ src_demean) / float(src.shape[0])
+    u, d, vt = np.linalg.svd(cov)
+
+    signs = np.ones(2, dtype=np.float64)
+    if float(np.linalg.det(u) * np.linalg.det(vt)) < 0.0:
+        signs[1] = -1.0
+
+    rotation = u @ np.diag(signs) @ vt
+    scale = float(np.sum(d * signs) / src_var)
+    if not np.isfinite(scale) or scale <= 1e-8:
+        raise ValueError("Degenerate landmarks_5: similarity scale must be strictly positive")
+
+    linear = scale * rotation
+    translation = dst_mean - linear @ src_mean
+
+    matrix = np.empty((2, 3), dtype=np.float64)
+    matrix[:, :2] = linear
+    matrix[:, 2] = translation
+    if not np.all(np.isfinite(matrix)):
+        raise ValueError("Estimated similarity transform contains non-finite values")
+    return matrix
+
+
+def align_face_112(image_rgb: np.ndarray, landmarks_5: np.ndarray) -> np.ndarray:
+    """Warp an RGB image using 5 facial landmarks into a (112, 112, 3) uint8 RGB crop."""
+    if not isinstance(image_rgb, np.ndarray):
+        raise ValueError(f"Expected numpy.ndarray RGB image, got {type(image_rgb).__name__}")
+    if (
+        image_rgb.ndim != 3
+        or image_rgb.shape[2] != 3
+        or image_rgb.shape[0] == 0
+        or image_rgb.shape[1] == 0
+    ):
+        raise ValueError(f"Expected non-empty (H, W, 3) RGB image, got shape {image_rgb.shape}")
+    if image_rgb.dtype != np.uint8:
+        raise ValueError(f"Expected uint8 RGB image, got dtype {image_rgb.dtype}")
+
+    transform = estimate_alignment_matrix(landmarks_5)
     aligned = cv2.warpAffine(
         image_rgb,
         transform,
