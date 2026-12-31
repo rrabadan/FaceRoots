@@ -1,0 +1,11 @@
+{
+  "model_id": "buffalo_l",
+  "mu_unrel": 0.005835772650833437,
+  "sigma_unrel": 0.0579890055581506,
+  "logistic_midpoint_z": 3.0,
+  "logistic_slope": 0.85,
+  "softmax_temperature": 1.0,
+  "balanced_delta_z": 0.5,
+  "low_match_min_z": 1.5,
+  "num_pairs": 1000
+}

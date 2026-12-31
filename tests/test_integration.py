@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 from sklearn.datasets import fetch_lfw_people
 
 from familiar_faces.config import (
@@ -49,17 +50,51 @@ def _to_uint8_rgb(image: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(np.clip(np.rint(arr_f), 0.0, 255.0).astype(np.uint8))
 
 
+def _load_lfw_by_person(
+    data_home: Path = DEFAULT_LFW_HOME,
+) -> dict[str, list[Path | np.ndarray]]:
+    """Index LFW identities with >= 2 full 250x250 images.
+
+    Reads already-extracted JPEGs lazily from ``lfw_home/lfw_funneled`` when present
+    to avoid allocating a multi-gigabyte float32 array in RAM during pytest.
+    """
+    funneled_dir = data_home / "lfw_home" / "lfw_funneled"
+    if not funneled_dir.is_dir():
+        lfw = fetch_lfw_people(
+            data_home=str(data_home),
+            min_faces_per_person=2,
+            color=True,
+            resize=1.0,
+            slice_=None,
+            download_if_missing=True,
+        )
+        by_person: dict[str, list[Path | np.ndarray]] = {}
+        for img, label in zip(lfw.images, lfw.target.tolist(), strict=True):
+            by_person.setdefault(str(label), []).append(img)
+        return {k: v for k, v in by_person.items() if len(v) >= 2}
+
+    by_person_paths: dict[str, list[Path | np.ndarray]] = {}
+    for person_dir in sorted(funneled_dir.iterdir()):
+        if not person_dir.is_dir():
+            continue
+        photos = sorted(person_dir.glob("*.jpg"))
+        if len(photos) >= 2:
+            by_person_paths[person_dir.name] = list(photos)
+    return by_person_paths
+
+
+def _load_item_rgb(item: Path | np.ndarray) -> np.ndarray:
+    """Decode a lazy LFW path or convert an array to contiguous uint8 RGB."""
+    if isinstance(item, Path):
+        with Image.open(item) as img:
+            return np.ascontiguousarray(img.convert("RGB"), dtype=np.uint8)
+    return _to_uint8_rgb(item)
+
+
 @pytest.fixture(scope="module")
-def lfw_dataset() -> tuple[np.ndarray, np.ndarray]:
-    """Load LFW people with at least 2 photos per identity."""
-    lfw = fetch_lfw_people(
-        data_home=str(DEFAULT_LFW_HOME),
-        min_faces_per_person=2,
-        color=True,
-        resize=1.0,
-        download_if_missing=True,
-    )
-    return lfw.images, lfw.target
+def lfw_by_person() -> dict[str, list[Path | np.ndarray]]:
+    """Load LFW people with at least 2 full-frame photos per identity."""
+    return _load_lfw_by_person(DEFAULT_LFW_HOME)
 
 
 @pytest.fixture(scope="module")
@@ -77,8 +112,7 @@ def model_bundles() -> dict[str, tuple[object, object]]:
 
 
 def _sample_lfw_pair_cosines(
-    images: np.ndarray,
-    targets: np.ndarray,
+    by_person: dict[str, list[Path | np.ndarray]],
     detector: object,
     embedder: object,
     num_same: int = SAME_PAIR_TARGET,
@@ -87,41 +121,38 @@ def _sample_lfw_pair_cosines(
 ) -> tuple[list[float], list[float], list[np.ndarray]]:
     """Sample deterministic same-person and unrelated LFW cosines via real ONNX."""
     rng = np.random.default_rng(seed)
-    by_person: dict[int, list[int]] = {}
-    for idx, label in enumerate(targets.tolist()):
-        by_person.setdefault(label, []).append(idx)
-
-    multi_persons = sorted(label for label, idxs in by_person.items() if len(idxs) >= 2)
+    multi_persons = sorted(label for label, items in by_person.items() if len(items) >= 2)
     assert len(multi_persons) >= 50, "LFW dataset does not contain enough multi-image people"
 
-    embedding_cache: dict[int, np.ndarray | None] = {}
+    embedding_cache: dict[tuple[str, int], np.ndarray | None] = {}
 
-    def _get_embedding(idx: int) -> np.ndarray | None:
-        if idx in embedding_cache:
-            return embedding_cache[idx]
-        img_rgb = _to_uint8_rgb(images[idx])
+    def _get_embedding(person: str, idx: int) -> np.ndarray | None:
+        key = (person, idx)
+        if key in embedding_cache:
+            return embedding_cache[key]
+        img_rgb = _load_item_rgb(by_person[person][idx])
         faces = detector.detect(img_rgb)
         if not faces:
-            embedding_cache[idx] = None
+            embedding_cache[key] = None
             return None
         largest = max(faces, key=lambda f: f.area)
         crop = align_face_112(img_rgb, largest.landmarks_5)
         emb = embedder.embed(crop)
-        embedding_cache[idx] = emb
+        embedding_cache[key] = emb
         return emb
 
     same_cosines: list[float] = []
     shuffled_persons = list(multi_persons)
     rng.shuffle(shuffled_persons)
-    for label in shuffled_persons:
+    for person in shuffled_persons:
         if len(same_cosines) >= num_same:
             break
-        idxs = list(by_person[label])
+        idxs = list(range(len(by_person[person])))
         rng.shuffle(idxs)
         emb_a = None
         emb_b = None
         for idx in idxs:
-            emb = _get_embedding(idx)
+            emb = _get_embedding(person, idx)
             if emb is None:
                 continue
             if emb_a is None:
@@ -132,17 +163,17 @@ def _sample_lfw_pair_cosines(
         if emb_a is not None and emb_b is not None:
             same_cosines.append(cosine_similarity(emb_a, emb_b))
 
-    all_persons = sorted(by_person.keys())
     unrelated_cosines: list[float] = []
     attempts = 0
     max_attempts = num_unrelated * 10
     while len(unrelated_cosines) < num_unrelated and attempts < max_attempts:
         attempts += 1
-        pa, pb = rng.choice(all_persons, size=2, replace=False)
-        idx_a = int(rng.choice(by_person[int(pa)]))
-        idx_b = int(rng.choice(by_person[int(pb)]))
-        emb_a = _get_embedding(idx_a)
-        emb_b = _get_embedding(idx_b)
+        pa, pb = rng.choice(multi_persons, size=2, replace=False)
+        pa_s, pb_s = str(pa), str(pb)
+        idx_a = int(rng.integers(0, len(by_person[pa_s])))
+        idx_b = int(rng.integers(0, len(by_person[pb_s])))
+        emb_a = _get_embedding(pa_s, idx_a)
+        emb_b = _get_embedding(pb_s, idx_b)
         if emb_a is not None and emb_b is not None:
             unrelated_cosines.append(cosine_similarity(emb_a, emb_b))
 
@@ -164,17 +195,15 @@ def test_calibration_profile_exists_and_valid(model_id: str) -> None:
 @pytest.mark.parametrize("model_id", MODEL_IDS)
 def test_real_onnx_embedding_contract_and_lfw_rgb_sanity(
     model_id: str,
-    lfw_dataset: tuple[np.ndarray, np.ndarray],
+    lfw_by_person: dict[str, list[Path | np.ndarray]],
     model_bundles: dict[str, tuple[object, object]],
 ) -> None:
     detector, embedder = model_bundles[model_id]
     assert embedder.model_id == model_id
     assert model_id in MODEL_SPECS
 
-    images, targets = lfw_dataset
     same_cosines, unrelated_cosines, embeddings = _sample_lfw_pair_cosines(
-        images=images,
-        targets=targets,
+        by_person=lfw_by_person,
         detector=detector,
         embedder=embedder,
     )
@@ -204,7 +233,7 @@ def test_real_onnx_embedding_contract_and_lfw_rgb_sanity(
 @pytest.mark.parametrize("model_id", MODEL_IDS)
 def test_end_to_end_pipeline_is_ephemeral_with_real_onnx(
     model_id: str,
-    lfw_dataset: tuple[np.ndarray, np.ndarray],
+    lfw_by_person: dict[str, list[Path | np.ndarray]],
     model_bundles: dict[str, tuple[object, object]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -217,16 +246,11 @@ def test_end_to_end_pipeline_is_ephemeral_with_real_onnx(
         calibration=profile,
     )
 
-    images, targets = lfw_dataset
-    by_person: dict[int, list[int]] = {}
-    for idx, label in enumerate(targets.tolist()):
-        by_person.setdefault(label, []).append(idx)
-
     # Pick three distinct identities with detectable faces.
     selected_rgb: list[np.ndarray] = []
-    for label in sorted(by_person):
-        for idx in by_person[label]:
-            img_rgb = _to_uint8_rgb(images[idx])
+    for person in sorted(lfw_by_person):
+        for item in lfw_by_person[person]:
+            img_rgb = _load_item_rgb(item)
             if detector.detect(img_rgb):
                 selected_rgb.append(img_rgb)
                 break
