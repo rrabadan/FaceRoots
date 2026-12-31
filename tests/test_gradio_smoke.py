@@ -18,10 +18,10 @@ from app.gradio_app import (
     format_license_badge,
     run_comparison,
 )
-from familiar_faces.config import DEFAULT_MODEL_ID, EMBEDDING_DIM
-from familiar_faces.pipeline import FamilySimilarityPipeline
-from familiar_faces.scoring.metrics import l2_normalize
-from familiar_faces.types import CalibrationProfile, QualityWarning
+from face_roots.config import DEFAULT_MODEL_ID, EMBEDDING_DIM
+from face_roots.pipeline import FamilySimilarityPipeline
+from face_roots.scoring.metrics import l2_normalize
+from face_roots.types import CalibrationProfile, QualityWarning
 from tests.conftest import FakeDetector, FakeEmbedder, make_face, make_tagged_rgb
 
 

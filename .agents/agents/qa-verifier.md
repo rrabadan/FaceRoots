@@ -23,7 +23,7 @@ Guard interface stability across parallel workstreams, audit ephemeral privacy b
 Do **not** implement model decoding, calibration scripts, or UI layout directly; report defects clearly to the owning role.
 
 ## Key Responsibilities
-1. Guard `src/familiar_faces/types.py` frozen contracts so WS-1, WS-2, and WS-3 stay drop-in compatible.
+1. Guard `src/face_roots/types.py` frozen contracts so WS-1, WS-2, and WS-3 stay drop-in compatible.
 2. Maintain deterministic `FakeDetector` and `FakeEmbedder` fixtures in `tests/conftest.py` so offline tests stay fast and reliable.
 3. Audit the **ephemeral privacy invariant**: running `FamilySimilarityPipeline.compare(...)` writes zero image files to disk.
 4. Add `tests/test_integration.py` (`@pytest.mark.integration`) validating real `auraface_v1` and `buffalo_l` ONNX inference, including the **RGB/BGR sanity check**:

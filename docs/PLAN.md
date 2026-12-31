@@ -1,8 +1,8 @@
-# FamiliarFaces — Lean PoC Implementation Plan
+# FaceRoots — Lean PoC Implementation Plan
 
 ## Goal Description
 
-Build a lean, ephemeral, server-side **Proof of Concept (PoC)** for **FamiliarFaces**: a computer vision tool where families upload 1–5 face photos per relative (default 2 parents, extensible to $N$ relatives) and 1+ children, and receive:
+Build a lean, ephemeral, server-side **Proof of Concept (PoC)** for **FaceRoots**: a computer vision tool where families upload 1–5 face photos per relative (default 2 parents, extensible to $N$ relatives) and 1+ children, and receive:
 
 1. **Calibrated per-relative likeness scores (0–100%)** anchored against an empirical unrelated-face baseline $(\mu_{\text{unrel}}, \sigma_{\text{unrel}})$ computed on LFW.
 2. **Relative percentage split** across the selected relatives via temperature-scaled softmax over $z$-scores, paired with explicit **"Balanced / Too close to call"** and **"Low overall resemblance"** badges.
@@ -31,12 +31,12 @@ flowchart LR
 
 Local environment inspection showed `gcc` and `g++` are not installed on the host, while `uv` already has **Python 3.12.11** cached (16 CPU cores, 60 GB RAM). The `insightface` PyPI package ships a Cython/C++ extension (`face3d`) that fails to build from source without `g++`.
 
-Instead, FamiliarFaces runs both `auraface_v1` and `buffalo_l` ONNX graphs directly via **`onnxruntime` + `opencv-python-headless` + `numpy` + `huggingface-hub`**. Every dependency installs from pre-built `manylinux` wheels with zero C++ compilation and zero PyTorch bloat.
+Instead, FaceRoots runs both `auraface_v1` and `buffalo_l` ONNX graphs directly via **`onnxruntime` + `opencv-python-headless` + `numpy` + `huggingface-hub`**. Every dependency installs from pre-built `manylinux` wheels with zero C++ compilation and zero PyTorch bloat.
 
 ## 1. Project Directory
 
 ```text
-familarFaces/
+FaceRoots/
 ├── .gitignore                          # Ignores .venv/, .cache/, data/raw/, __pycache__/, *.onnx
 ├── .python-version                     # Pins 3.12 for uv
 ├── pyproject.toml                      # uv project config, pure-wheel dependencies, ruff & pytest
@@ -52,7 +52,7 @@ familarFaces/
 │       ├── ui-app-engineer.md          # Owns Gradio UI, state handling, ephemeral UX
 │       └── qa-verifier.md              # Owns pytest suite, privacy & RGB/BGR sanity checks
 ├── src/
-│   └── familiar_faces/
+│   └── face_roots/
 │       ├── __init__.py                 # Public package exports
 │       ├── config.py                   # Cache paths, model specs (auraface_v1 + buffalo_l), thresholds
 │       ├── types.py                    # Frozen dataclasses & Protocol contracts (Commit #1)
@@ -132,8 +132,8 @@ uv run python scripts/eval_families.py --families-dir data/eval_families --model
 
 | Workstream | Owner Role | Exclusive Files | Can Start After Commit #1? |
 | :--- | :--- | :--- | :--- |
-| **WS-1: Pure-ONNX CV Pipeline** | `cv-pipeline-engineer` | `src/familiar_faces/models/*`, `scripts/prefetch_models.py`, `tests/test_align_and_detector.py` | Yes |
-| **WS-2: Calibration & Eval Harness** | `metrics-scientist` | `src/familiar_faces/scoring/*`, `scripts/calibrate_lfw.py`, `scripts/eval_families.py`, `calibration/*.json`, `tests/test_scoring_and_calibration.py` | Yes |
+| **WS-1: Pure-ONNX CV Pipeline** | `cv-pipeline-engineer` | `src/face_roots/models/*`, `scripts/prefetch_models.py`, `tests/test_align_and_detector.py` | Yes |
+| **WS-2: Calibration & Eval Harness** | `metrics-scientist` | `src/face_roots/scoring/*`, `scripts/calibrate_lfw.py`, `scripts/eval_families.py`, `calibration/*.json`, `tests/test_scoring_and_calibration.py` | Yes |
 | **WS-3: Gradio PoC UI** | `ui-app-engineer` | `app/gradio_app.py`, `tests/test_gradio_smoke.py` | Yes |
 | **WS-4: Integration & QA** | `qa-verifier` | `tests/conftest.py`, `tests/test_contracts.py`, `tests/test_integration.py`, `README.md` | Runs continuously & signs off final merge |
 

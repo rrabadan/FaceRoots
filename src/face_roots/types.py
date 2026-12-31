@@ -1,4 +1,4 @@
-"""Frozen cross-module contracts and Protocol interfaces for FamiliarFaces."""
+"""Frozen cross-module contracts and Protocol interfaces for FaceRoots."""
 
 from __future__ import annotations
 

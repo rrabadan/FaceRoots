@@ -10,9 +10,9 @@ import pytest
 from PIL import Image
 from scipy.io import savemat
 
-from familiar_faces.config import EMBEDDING_DIM
-from familiar_faces.pipeline import FamilySimilarityPipeline
-from familiar_faces.scoring.calibration import (
+from face_roots.config import EMBEDDING_DIM
+from face_roots.pipeline import FamilySimilarityPipeline
+from face_roots.scoring.calibration import (
     MIN_SIGMA_UNREL,
     calibration_path_for,
     default_calibration_profile,
@@ -20,7 +20,7 @@ from familiar_faces.scoring.calibration import (
     load_calibration_profile,
     save_calibration_profile,
 )
-from familiar_faces.scoring.metrics import (
+from face_roots.scoring.metrics import (
     aggregate_embeddings,
     calibrated_likeness_pct,
     cosine_similarity,
@@ -29,7 +29,7 @@ from familiar_faces.scoring.metrics import (
     score_relatives,
     z_score,
 )
-from familiar_faces.types import CalibrationProfile, DetectedFace, PersonEmbedding
+from face_roots.types import CalibrationProfile, DetectedFace, PersonEmbedding
 from scripts import calibrate_lfw, eval_families
 from tests.conftest import FakeDetector, make_face, make_tagged_rgb
 

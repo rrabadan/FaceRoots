@@ -1,4 +1,4 @@
-"""Interactive Gradio PoC UI for FamiliarFaces (ephemeral in-memory processing)."""
+"""Interactive Gradio PoC UI for FaceRoots (ephemeral in-memory processing)."""
 
 from __future__ import annotations
 
@@ -13,15 +13,15 @@ import gradio as gr
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from familiar_faces.config import (
+from face_roots.config import (
     DEFAULT_CACHE_DIR,
     DEFAULT_CALIBRATION_DIR,
     DEFAULT_MODEL_ID,
     MAX_PHOTOS_PER_PERSON,
     MODEL_SPECS,
 )
-from familiar_faces.pipeline import FamilySimilarityPipeline
-from familiar_faces.types import (
+from face_roots.pipeline import FamilySimilarityPipeline
+from face_roots.types import (
     CalibrationProfile,
     ComparisonResult,
     PersonEmbedding,
@@ -162,8 +162,8 @@ def create_default_pipeline_factory(
             if existing is not None:
                 return existing
 
-            from familiar_faces.models.registry import create_detector, create_embedder
-            from familiar_faces.scoring.calibration import load_calibration_profile
+            from face_roots.models.registry import create_detector, create_embedder
+            from face_roots.scoring.calibration import load_calibration_profile
 
             detector = create_detector(model_id, cache_dir=cache_dir)
             embedder = create_embedder(model_id, cache_dir=cache_dir)
@@ -674,8 +674,8 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
         pipeline_factory if pipeline_factory is not None else create_default_pipeline_factory()
     )
 
-    with gr.Blocks(title="FamiliarFaces — Family Similarity PoC") as demo:
-        gr.Markdown("# FamiliarFaces — Family Facial Similarity PoC")
+    with gr.Blocks(title="FaceRoots — Family Similarity PoC") as demo:
+        gr.Markdown("# FaceRoots — Family Facial Similarity PoC")
         gr.HTML(
             '<div class="ff-banner ff-privacy-banner" '
             'style="background:#ecfdf5;border:1px solid #6ee7b7;color:#065f46;'

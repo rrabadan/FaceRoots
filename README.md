@@ -1,4 +1,4 @@
-# FamiliarFaces
+# FaceRoots
 
 Ephemeral computer-vision Proof of Concept (PoC) that compares 1–5 face photos per relative (default 2 parents, extensible to grandparents/aunts/uncles) against 1+ children and outputs:
 
@@ -11,7 +11,7 @@ All uploaded images are decoded and processed **strictly in memory (RAM)** as `u
 
 ## Model Registry & Licensing
 
-FamiliarFaces runs pure **`onnxruntime`** (no `insightface` C++ build, no PyTorch) with two wired backbones:
+FaceRoots runs pure **`onnxruntime`** (no `insightface` C++ build, no PyTorch) with two wired backbones:
 
 | Model ID | Source | License | Default? |
 | :--- | :--- | :--- | :--- |

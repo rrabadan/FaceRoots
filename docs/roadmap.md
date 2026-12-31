@@ -1,4 +1,4 @@
-# FamiliarFaces — Deferred Blueprint Roadmap (Next-Step Jobs)
+# FaceRoots — Deferred Blueprint Roadmap (Next-Step Jobs)
 
 This document preserves the full architectural scope from the initial `/grill-me` design blueprint that was intentionally trimmed to keep the first PoC lean and fast. Execute these jobs incrementally once the PoC is validated on real family photos.
 
@@ -66,7 +66,7 @@ This document preserves the full architectural scope from the initial `/grill-me
 
 - **Why deferred from PoC**: Gradio offers a faster feedback loop while iterating on CV accuracy and calibration.
 - **Scope**:
-  - Wrap `familiar_faces.pipeline.FamilySimilarityPipeline` in a **FastAPI** REST API with strict ephemeral in-memory request handling and HTTPS termination guidance.
+  - Wrap `face_roots.pipeline.FamilySimilarityPipeline` in a **FastAPI** REST API with strict ephemeral in-memory request handling and HTTPS termination guidance.
   - Package with a **Podman/Docker** container image.
   - Build a dedicated lightweight consumer web frontend (or API-first mobile integration) on top of the validated pipeline and calibration profiles.
 - **Trigger**: Once model selection, calibration, and UX are proven in the Gradio prototype.

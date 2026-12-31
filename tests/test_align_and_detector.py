@@ -13,12 +13,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from familiar_faces.config import EMBEDDING_DIM, MODEL_SPECS
-from familiar_faces.models import align as align_mod
-from familiar_faces.models import detector as det_mod
-from familiar_faces.models import embedder as emb_mod
-from familiar_faces.models import registry as reg_mod
-from familiar_faces.types import FaceDetector, FaceEmbedder
+from face_roots.config import EMBEDDING_DIM, MODEL_SPECS
+from face_roots.models import align as align_mod
+from face_roots.models import detector as det_mod
+from face_roots.models import embedder as emb_mod
+from face_roots.models import registry as reg_mod
+from face_roots.types import FaceDetector, FaceEmbedder
 from scripts import prefetch_models
 
 
@@ -668,7 +668,7 @@ def test_prefetch_models_cli(
 def test_zero_insightface_or_torch_imports_in_owned_modules() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     files = [
-        *sorted((repo_root / "src" / "familiar_faces" / "models").glob("*.py")),
+        *sorted((repo_root / "src" / "face_roots" / "models").glob("*.py")),
         repo_root / "scripts" / "prefetch_models.py",
     ]
     forbidden = {"insightface", "torch", "torchvision", "torchaudio"}

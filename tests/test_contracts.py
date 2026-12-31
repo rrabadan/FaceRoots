@@ -8,21 +8,21 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from familiar_faces.config import DEFAULT_MODEL_ID, EMBEDDING_DIM, MODEL_SPECS
-from familiar_faces.models.align import align_face_112
-from familiar_faces.pipeline import FamilySimilarityPipeline
-from familiar_faces.scoring.calibration import (
+from face_roots.config import DEFAULT_MODEL_ID, EMBEDDING_DIM, MODEL_SPECS
+from face_roots.models.align import align_face_112
+from face_roots.pipeline import FamilySimilarityPipeline
+from face_roots.scoring.calibration import (
     fit_unrelated_baseline,
     load_calibration_profile,
     save_calibration_profile,
 )
-from familiar_faces.scoring.metrics import (
+from face_roots.scoring.metrics import (
     aggregate_embeddings,
     calibrated_likeness_pct,
     l2_normalize,
     relative_shares_pct,
 )
-from familiar_faces.types import (
+from face_roots.types import (
     CalibrationProfile,
     FaceDetector,
     FaceEmbedder,
@@ -293,7 +293,7 @@ def test_pipeline_rejects_empty_inputs() -> None:
 
 def test_no_forbidden_imports_in_src() -> None:
     forbidden = {"insightface", "torch", "torchvision", "torchaudio"}
-    src_root = Path(__file__).resolve().parent.parent / "src" / "familiar_faces"
+    src_root = Path(__file__).resolve().parent.parent / "src" / "face_roots"
     offenders: list[str] = []
     for py_file in sorted(src_root.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))

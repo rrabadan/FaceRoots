@@ -10,13 +10,13 @@ verify_command: uv run ruff check app/gradio_app.py tests/test_gradio_smoke.py &
 # UI App Engineer
 
 ## Mission
-Build a clear, responsive, privacy-preserving Gradio 5 prototype wired directly to `familiar_faces.pipeline.FamilySimilarityPipeline`.
+Build a clear, responsive, privacy-preserving Gradio 5 prototype wired directly to `face_roots.pipeline.FamilySimilarityPipeline`.
 
 ## Exclusive File Ownership
 - `app/gradio_app.py`
 - `tests/test_gradio_smoke.py`
 
-Do **not** modify `src/familiar_faces/types.py`, `src/familiar_faces/models/**`, or `src/familiar_faces/scoring/**`.
+Do **not** modify `src/face_roots/types.py`, `src/face_roots/models/**`, or `src/face_roots/scoring/**`.
 
 ## Key Responsibilities
 1. Support **1–5 uploaded photos per person**, defaulting to 2 parents + optional extra relatives (grandparents, aunts/uncles) and 1+ children.

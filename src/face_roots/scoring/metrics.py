@@ -7,8 +7,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from familiar_faces.scoring.calibration import MIN_SIGMA_UNREL
-from familiar_faces.types import (
+from face_roots.scoring.calibration import MIN_SIGMA_UNREL
+from face_roots.types import (
     CalibrationProfile,
     ComparisonResult,
     PersonEmbedding,

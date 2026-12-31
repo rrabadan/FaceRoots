@@ -10,17 +10,17 @@ from pathlib import Path
 
 import numpy as np
 
-from familiar_faces.config import (
+from face_roots.config import (
     DEFAULT_CACHE_DIR,
     DEFAULT_CALIBRATION_DIR,
     DEFAULT_MODEL_ID,
     MODEL_SPECS,
 )
-from familiar_faces.models.align import align_face_112
-from familiar_faces.models.registry import create_detector, create_embedder
-from familiar_faces.scoring.calibration import fit_unrelated_baseline, save_calibration_profile
-from familiar_faces.scoring.metrics import cosine_similarity, l2_normalize
-from familiar_faces.types import CalibrationProfile, FaceDetector, FaceEmbedder
+from face_roots.models.align import align_face_112
+from face_roots.models.registry import create_detector, create_embedder
+from face_roots.scoring.calibration import fit_unrelated_baseline, save_calibration_profile
+from face_roots.scoring.metrics import cosine_similarity, l2_normalize
+from face_roots.types import CalibrationProfile, FaceDetector, FaceEmbedder
 
 DEFAULT_LFW_DATA_HOME = Path(".cache/lfw")
 MIN_SAME_PERSON_MEAN_COSINE = 0.50

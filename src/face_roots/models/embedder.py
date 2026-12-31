@@ -7,8 +7,8 @@ from typing import Any, Literal
 
 import numpy as np
 
-from familiar_faces.config import EMBEDDING_DIM
-from familiar_faces.models.align import ALIGNED_SIZE
+from face_roots.config import EMBEDDING_DIM
+from face_roots.models.align import ALIGNED_SIZE
 
 EMBEDDER_MEAN = 127.5
 EMBEDDER_STD = 127.5

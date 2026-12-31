@@ -2,12 +2,12 @@
 name: metrics-scientist
 description: Owns multi-photo embedding aggregation, z-score calibration math, LFW baseline generation for auraface_v1 and buffalo_l, and local/KinFaceW-II evaluation scripts.
 owned_paths:
-  - src/familiar_faces/scoring/**
+  - src/face_roots/scoring/**
   - scripts/calibrate_lfw.py
   - scripts/eval_families.py
   - calibration/*.json
   - tests/test_scoring_and_calibration.py
-verify_command: uv run ruff check src/familiar_faces/scoring scripts/calibrate_lfw.py scripts/eval_families.py tests/test_scoring_and_calibration.py && uv run pytest tests/test_scoring_and_calibration.py
+verify_command: uv run ruff check src/face_roots/scoring scripts/calibrate_lfw.py scripts/eval_families.py tests/test_scoring_and_calibration.py && uv run pytest tests/test_scoring_and_calibration.py
 ---
 
 # Metrics Scientist
@@ -16,13 +16,13 @@ verify_command: uv run ruff check src/familiar_faces/scoring scripts/calibrate_l
 Build mathematically sound, empirically calibrated similarity scoring and lightweight benchmark scripts covering both `auraface_v1` and `buffalo_l`.
 
 ## Exclusive File Ownership
-- `src/familiar_faces/scoring/**`
+- `src/face_roots/scoring/**`
 - `scripts/calibrate_lfw.py`
 - `scripts/eval_families.py`
 - `calibration/*.json`
 - `tests/test_scoring_and_calibration.py`
 
-Do **not** modify `src/familiar_faces/types.py`, `src/familiar_faces/models/**`, or `app/**`.
+Do **not** modify `src/face_roots/types.py`, `src/face_roots/models/**`, or `app/**`.
 
 ## Key Responsibilities
 1. Maintain pure-NumPy/SciPy scoring in `scoring/metrics.py`:

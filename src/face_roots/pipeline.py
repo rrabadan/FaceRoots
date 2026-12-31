@@ -6,11 +6,11 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from familiar_faces.config import MAX_PHOTOS_PER_PERSON, MIN_FACE_PX
-from familiar_faces.models.align import align_face_112
-from familiar_faces.scoring.calibration import default_calibration_profile
-from familiar_faces.scoring.metrics import aggregate_embeddings, score_relatives
-from familiar_faces.types import (
+from face_roots.config import MAX_PHOTOS_PER_PERSON, MIN_FACE_PX
+from face_roots.models.align import align_face_112
+from face_roots.scoring.calibration import default_calibration_profile
+from face_roots.scoring.metrics import aggregate_embeddings, score_relatives
+from face_roots.types import (
     CalibrationProfile,
     ComparisonResult,
     FaceDetector,

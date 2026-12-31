@@ -1,9 +1,9 @@
 """Pure-ONNX face detection, alignment, and embedding registry."""
 
-from familiar_faces.models.align import ARCFACE_DST_LANDMARKS_112, align_face_112
-from familiar_faces.models.detector import SCRFDDetector
-from familiar_faces.models.embedder import OnnxFaceEmbedder
-from familiar_faces.models.registry import (
+from face_roots.models.align import ARCFACE_DST_LANDMARKS_112, align_face_112
+from face_roots.models.detector import SCRFDDetector
+from face_roots.models.embedder import OnnxFaceEmbedder
+from face_roots.models.registry import (
     create_detector,
     create_embedder,
     ensure_model_files,

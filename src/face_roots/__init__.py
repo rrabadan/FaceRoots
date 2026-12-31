@@ -1,8 +1,8 @@
-"""FamiliarFaces: ephemeral computer-vision PoC for calibrated family facial similarity."""
+"""FaceRoots: ephemeral computer-vision PoC for calibrated family facial similarity."""
 
-from familiar_faces.config import DEFAULT_MODEL_ID, MODEL_SPECS, ModelSpec
-from familiar_faces.pipeline import FamilySimilarityPipeline
-from familiar_faces.types import (
+from face_roots.config import DEFAULT_MODEL_ID, MODEL_SPECS, ModelSpec
+from face_roots.pipeline import FamilySimilarityPipeline
+from face_roots.types import (
     CalibrationProfile,
     ComparisonResult,
     DetectedFace,

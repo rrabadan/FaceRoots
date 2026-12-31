@@ -9,7 +9,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from familiar_faces.types import DetectedFace
+from face_roots.types import DetectedFace
 
 DEFAULT_STRIDES: tuple[int, ...] = (8, 16, 32)
 DEFAULT_NUM_ANCHORS = 2

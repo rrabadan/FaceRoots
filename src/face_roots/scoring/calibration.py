@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from familiar_faces.config import DEFAULT_CALIBRATION_DIR
-from familiar_faces.types import CalibrationProfile
+from face_roots.config import DEFAULT_CALIBRATION_DIR
+from face_roots.types import CalibrationProfile
 
 MIN_SIGMA_UNREL = 1e-4
 

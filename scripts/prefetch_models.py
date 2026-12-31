@@ -7,8 +7,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from familiar_faces.config import DEFAULT_CACHE_DIR, MODEL_SPECS
-from familiar_faces.models.registry import ensure_model_files, get_model_spec
+from face_roots.config import DEFAULT_CACHE_DIR, MODEL_SPECS
+from face_roots.models.registry import ensure_model_files, get_model_spec
 
 
 def _format_size_mb(path: Path) -> str:
@@ -17,7 +17,7 @@ def _format_size_mb(path: Path) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Prefetch FamiliarFaces ONNX model files.")
+    parser = argparse.ArgumentParser(description="Prefetch FaceRoots ONNX model files.")
     parser.add_argument(
         "--model",
         choices=[*MODEL_SPECS.keys(), "all"],

@@ -6,9 +6,9 @@ from collections.abc import Callable
 
 import numpy as np
 
-from familiar_faces.config import DEFAULT_MODEL_ID, EMBEDDING_DIM
-from familiar_faces.scoring.metrics import l2_normalize
-from familiar_faces.types import DetectedFace
+from face_roots.config import DEFAULT_MODEL_ID, EMBEDDING_DIM
+from face_roots.scoring.metrics import l2_normalize
+from face_roots.types import DetectedFace
 
 
 def make_landmarks(

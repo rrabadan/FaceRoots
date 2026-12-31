@@ -9,9 +9,9 @@ import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from familiar_faces.config import DEFAULT_CACHE_DIR, MODEL_SPECS, ModelSpec
-from familiar_faces.models.detector import SCRFDDetector
-from familiar_faces.models.embedder import OnnxFaceEmbedder
+from face_roots.config import DEFAULT_CACHE_DIR, MODEL_SPECS, ModelSpec
+from face_roots.models.detector import SCRFDDetector
+from face_roots.models.embedder import OnnxFaceEmbedder
 
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 

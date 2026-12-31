@@ -1,13 +1,13 @@
 """Calibration profile I/O and similarity scoring math."""
 
-from familiar_faces.scoring.calibration import (
+from face_roots.scoring.calibration import (
     calibration_path_for,
     default_calibration_profile,
     fit_unrelated_baseline,
     load_calibration_profile,
     save_calibration_profile,
 )
-from familiar_faces.scoring.metrics import (
+from face_roots.scoring.metrics import (
     aggregate_embeddings,
     calibrated_likeness_pct,
     cosine_similarity,
