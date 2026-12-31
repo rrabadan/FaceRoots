@@ -91,6 +91,5 @@ Supported image extensions: `.jpg`, `.jpeg`, `.png`, `.webp`. Never commit perso
 
 ## Documentation
 
-- [`docs/PLAN.md`](docs/PLAN.md) — Approved Lean PoC implementation plan, architecture, and workstreams.
-- [`docs/roadmap.md`](docs/roadmap.md) — Deferred full blueprint complexity recorded as prioritized next-step jobs.
-- [`.agents/agents/`](.agents/agents/) — Custom subagent role definitions with disjoint file ownership for parallel development.
+- [`docs/architecture.md`](docs/architecture.md) — System architecture, pure-ONNX pipeline design, and verification invariants.
+- [`docs/roadmap.md`](docs/roadmap.md) — Planned next-step milestones and research jobs.

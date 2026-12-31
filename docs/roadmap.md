@@ -1,6 +1,6 @@
 # FaceRoots — Deferred Blueprint Roadmap (Next-Step Jobs)
 
-This document preserves the full architectural scope from the initial `/grill-me` design blueprint that was intentionally trimmed to keep the first PoC lean and fast. Execute these jobs incrementally once the PoC is validated on real family photos.
+This document preserves the full architectural scope from the initial design blueprint that was intentionally trimmed to keep the first PoC lean and fast. Execute these jobs incrementally once the PoC is validated on real family photos.
 
 ---
 
