@@ -67,15 +67,17 @@ def to_uint8_rgb(image: np.ndarray) -> np.ndarray:
 
 
 def load_lfw_dataset(data_home: Path = DEFAULT_LFW_DATA_HOME) -> tuple[np.ndarray, np.ndarray]:
-    """Load LFW people dataset (min_faces_per_person=2, color RGB, resize=1.0)."""
+    """Load full 250x250 LFW people dataset (min_faces_per_person=2, color RGB, resize=1.0)."""
     from sklearn.datasets import fetch_lfw_people
 
     data_home.mkdir(parents=True, exist_ok=True)
+    # slice_=None preserves full 250x250 portraits; sklearn's default tight crop breaks SCRFD.
     lfw = fetch_lfw_people(
         data_home=str(data_home),
         min_faces_per_person=2,
         color=True,
         resize=1.0,
+        slice_=None,
     )
     return lfw.images, lfw.target
 
