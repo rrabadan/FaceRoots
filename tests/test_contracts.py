@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import numpy as np
@@ -238,3 +239,72 @@ def test_pipeline_is_ephemeral_writes_no_files(
         ],
     )
     assert list(tmp_path.rglob("*")) == []
+
+
+def test_pipeline_compare_many_is_ephemeral_writes_no_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    pipeline = FamilySimilarityPipeline(FakeDetector(), FakeEmbedder())
+    results = pipeline.compare_many(
+        [
+            PersonInput("c1", "Kid 1", [make_tagged_rgb(1), make_tagged_rgb(2)]),
+            PersonInput("c2", "Kid 2", [make_tagged_rgb(3)]),
+        ],
+        [
+            PersonInput("m", "Mom", [make_tagged_rgb(4), make_tagged_rgb(5)]),
+            PersonInput("d", "Dad", [make_tagged_rgb(6)]),
+            PersonInput("g", "Grandma", [make_tagged_rgb(7)]),
+        ],
+    )
+    assert len(results) == 2
+    assert list(tmp_path.rglob("*")) == []
+
+
+def test_pipeline_max_photos_per_person_warning_and_truncation() -> None:
+    pipeline = FamilySimilarityPipeline(
+        FakeDetector(),
+        FakeEmbedder(),
+        max_photos_per_person=5,
+    )
+    photos = [make_tagged_rgb(i + 1) for i in range(6)]
+    emb = pipeline.embed_person(PersonInput("p", "Parent", photos))
+    assert emb.num_photos_input == 6
+    assert emb.num_photos_used == 5
+    assert len(emb.aligned_crops) == 5
+    assert any("using first 5 of 6 photos" in w for w in emb.warnings)
+
+
+def test_pipeline_rejects_empty_inputs() -> None:
+    pipeline = FamilySimilarityPipeline(FakeDetector(), FakeEmbedder())
+    kid = PersonInput("c", "Kid", [make_tagged_rgb(1)])
+    mom = PersonInput("m", "Mom", [make_tagged_rgb(2)])
+
+    with pytest.raises(ValueError, match="At least one photo"):
+        pipeline.embed_person(PersonInput("x", "Empty", []))
+    with pytest.raises(ValueError, match="At least one relative"):
+        pipeline.compare(kid, [])
+    with pytest.raises(ValueError, match="At least one child"):
+        pipeline.compare_many([], [mom])
+    with pytest.raises(ValueError, match="At least one relative"):
+        pipeline.compare_many([kid], [])
+
+
+def test_no_forbidden_imports_in_src() -> None:
+    forbidden = {"insightface", "torch", "torchvision", "torchaudio"}
+    src_root = Path(__file__).resolve().parent.parent / "src" / "familiar_faces"
+    offenders: list[str] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top in forbidden:
+                        offenders.append(f"{py_file}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                if top in forbidden:
+                    offenders.append(f"{py_file}: from {node.module} import ...")
+    assert offenders == [], f"Forbidden imports detected: {offenders}"

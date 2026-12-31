@@ -7,7 +7,7 @@ Ephemeral computer-vision Proof of Concept (PoC) that compares 1–5 face photos
 
 ## Privacy Guarantee
 
-All uploaded images are processed **strictly in memory (RAM)** as NumPy RGB arrays. The pipeline never persists user photos to disk.
+All uploaded images are decoded and processed **strictly in memory (RAM)** as `uint8` NumPy RGB arrays. Neither the pipeline nor the Gradio UI persists copies of user photos or aligned crops to disk.
 
 ## Model Registry & Licensing
 
@@ -26,24 +26,68 @@ Requires `uv` (Python 3.12 is pinned via `.python-version`).
 # Install pure-wheel dependencies
 uv sync
 
-# Run Milestone 1 offline checks
+# Run offline checks (no model weights or network required)
 uv run ruff check src app scripts tests
 uv run pytest -m "not integration"
 ```
 
-After Milestone 2 (WS-1 / WS-2 / WS-3) is implemented:
+### Prefetch Weights, Calibrate & Run Full Checks
 
 ```bash
-# Prefetch both model packs into .cache/models/
+# Prefetch both ONNX model packs into .cache/models/
 uv run python scripts/prefetch_models.py --model all
 
-# Generate LFW unrelated-pair calibration baselines
+# Generate LFW unrelated-pair calibration baselines in calibration/
 uv run python scripts/calibrate_lfw.py --model auraface_v1 --num-pairs 1000
 uv run python scripts/calibrate_lfw.py --model buffalo_l --num-pairs 1000
 
-# Launch interactive Gradio PoC
+# Run full suite including real ONNX & RGB/BGR sanity integration checks
+uv run pytest
+```
+
+## Gradio PoC UI
+
+Launch the interactive local web UI:
+
+```bash
 uv run python app/gradio_app.py
 ```
+
+Key PoC capabilities:
+- **Model switcher** (`auraface_v1` Apache-2.0 default vs. `buffalo_l` non-commercial research) with live license notice.
+- **Ephemeral RAM-only processing** with an explicit privacy banner.
+- **1–5 photos per person** across default Parent A / Parent B, extensible extra relatives (e.g., grandparent, aunt, uncle), and 1+ children (`compare_many`).
+- **Interpretable outputs**: winner / **Balanced / Too close to call** / **Low overall resemblance** badges, calibrated 0–100% likeness scores, relative percentage split, aligned `112×112` face crop gallery thumbnails, quality warning banners (`no_face`, `multiple_faces`, `small_face`), and a collapsible **Advanced / Debug** accordion showing raw cosine similarity, z-scores, photo counts, and active calibration stats.
+
+## Local Family & KinFaceW-II Evaluation
+
+Evaluate local family folders or an optional KinFaceW-II directory using `scripts/eval_families.py`:
+
+```bash
+# Local family folder evaluation
+uv run python scripts/eval_families.py --families-dir data/eval_families --model auraface_v1
+
+# Optional KinFaceW-II kinship benchmark (F-S / F-D / M-S / M-D breakdown)
+uv run python scripts/eval_families.py --kinfacew-dir data/KinFaceW-II --model auraface_v1
+```
+
+Expected `--families-dir` folder layout:
+
+```text
+data/eval_families/
+└── family_01/
+    ├── parent_a/
+    │   ├── img1.jpg
+    │   └── img2.png
+    ├── parent_b/
+    │   └── img1.jpg
+    ├── grandparent/      # Any folder not starting with "child" is treated as a relative
+    │   └── img1.webp
+    └── child_1/          # Folders starting with "child" are evaluated as children
+        └── img1.jpg
+```
+
+Supported image extensions: `.jpg`, `.jpeg`, `.png`, `.webp`. Never commit personal family photos, raw datasets, or `.onnx` weights to git.
 
 ## Documentation
 
