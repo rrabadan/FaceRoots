@@ -1,12 +1,19 @@
-"""Download ONNX weights for auraface_v1 and/or buffalo_l (implemented in WS-1)."""
+"""Download ONNX weights for auraface_v1 and/or buffalo_l into the local cache."""
 
 from __future__ import annotations
 
 import argparse
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from familiar_faces.config import DEFAULT_CACHE_DIR, MODEL_SPECS
-from familiar_faces.models.registry import ensure_model_files
+from familiar_faces.models.registry import ensure_model_files, get_model_spec
+
+
+def _format_size_mb(path: Path) -> str:
+    size_mb = path.stat().st_size / (1024.0 * 1024.0)
+    return f"{size_mb:.1f} MiB"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,13 +33,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     targets = list(MODEL_SPECS.keys()) if args.model == "all" else [args.model]
+    cache_dir: Path = args.cache_dir
+    had_error = False
+
     for model_id in targets:
-        det_path, emb_path = ensure_model_files(model_id, cache_dir=args.cache_dir)
-        print(f"[{model_id}] detector={det_path} embedder={emb_path}")
+        spec = get_model_spec(model_id)
+        print(f"[{model_id}] Ensuring {spec.display_name} in {cache_dir / model_id} ...")
+        try:
+            det_path, emb_path = ensure_model_files(model_id, cache_dir=cache_dir)
+        except Exception as exc:
+            print(f"[{model_id}] ERROR: failed to prefetch model files: {exc}", file=sys.stderr)
+            had_error = True
+            continue
+
+        print(
+            f"[{model_id}] Ready: "
+            f"detector={det_path} ({_format_size_mb(det_path)}), "
+            f"embedder={emb_path} ({_format_size_mb(emb_path)})"
+        )
+
+    return 1 if had_error else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
