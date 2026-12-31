@@ -1,0 +1,22 @@
+# Python & packaging
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Model caches & large weights
+.cache/
+*.onnx
+*.zip
+
+# Local datasets & raw photos (never commit family or raw benchmark images)
+data/raw/
+data/eval_families/
+
+# Environment
+.env
+.env.*
