@@ -20,6 +20,8 @@ SPACE_ALLOWED_MODELS: tuple[str, ...] = (DEFAULT_MODEL_ID,)
 
 def launch_space() -> None:
     """Prefetch Apache-2.0 AuraFace-v1 and launch the Space UI with public notice."""
+    # Pass allowed_model_ids explicitly so FACEROOTS_ALLOWED_MODELS cannot re-enable
+    # non-commercial models on the hosted Space.
     launch_gradio_app(
         allowed_model_ids=SPACE_ALLOWED_MODELS,
         prefetch_default_model=True,

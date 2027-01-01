@@ -5,11 +5,11 @@ colorFrom: blue
 colorTo: green
 sdk: gradio
 sdk_version: 6.34.0
-python_version: 3.12
+python_version: "3.12"
 app_file: app/hf_space.py
 license: apache-2.0
 pinned: false
-short_description: Ephemeral multi-relative family facial resemblance PoC (AuraFace ONNX)
+short_description: Ephemeral family facial resemblance PoC (AuraFace ONNX)
 ---
 
 # FaceRoots

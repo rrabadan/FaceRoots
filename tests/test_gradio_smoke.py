@@ -121,6 +121,15 @@ def test_build_app_succeeds_offline_without_invoking_factory() -> None:
         in text
         for text in markdown_values
     )
+    explainer_md = next(
+        b
+        for b in app.blocks.values()
+        if isinstance(b, gr.Markdown) and b.value and "mean pairwise cosine" in str(b.value).lower()
+    )
+    delims = {(d["left"], d["right"]) for d in explainer_md.latex_delimiters}
+    assert ("$$", "$$") in delims
+    assert ("$", "$") in delims
+
     explainer_text = "\n".join(markdown_values).lower()
     assert "dna/genetic" in explainer_text
     assert "mean pairwise cosine" in explainer_text
@@ -875,3 +884,5 @@ def test_hf_space_entrypoint_requirements_and_frontmatter() -> None:
     )
     assert fm_map["colorFrom"].strip() in allowed_colors
     assert fm_map["colorTo"].strip() in allowed_colors
+    assert fm_map["python_version"].strip() == '"3.12"'
+    assert len(fm_map["short_description"].strip()) <= 60

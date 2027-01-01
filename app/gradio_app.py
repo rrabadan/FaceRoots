@@ -1205,7 +1205,13 @@ def build_app(
         crops_html = gr.HTML(value="", elem_id="aligned-crops")
 
         with gr.Accordion("How to read these scores (and the math)", open=False):
-            gr.Markdown(value=SCORE_EXPLAINER_MD)
+            gr.Markdown(
+                value=SCORE_EXPLAINER_MD,
+                latex_delimiters=[
+                    {"left": "$$", "right": "$$", "display": True},
+                    {"left": "$", "right": "$", "display": False},
+                ],
+            )
 
         with gr.Accordion("Advanced / Debug", open=False):
             debug_md = gr.Markdown(
