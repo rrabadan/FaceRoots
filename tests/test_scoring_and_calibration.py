@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from scipy.io import savemat
 
-from face_roots.config import EMBEDDING_DIM
+from face_roots.config import DEFAULT_CALIBRATION_DIR, EMBEDDING_DIM
 from face_roots.pipeline import FamilySimilarityPipeline
 from face_roots.scoring.calibration import (
     MIN_SIGMA_UNREL,
@@ -25,6 +25,7 @@ from face_roots.scoring.metrics import (
     calibrated_likeness_pct,
     cosine_similarity,
     l2_normalize,
+    mean_pairwise_cosine,
     relative_shares_pct,
     score_relatives,
     z_score,
@@ -598,3 +599,264 @@ def test_eval_families_kinfacew_synthetic_mat(tmp_path: Path) -> None:
     savemat(str(meta_dir / "bad_pairs.mat"), {"wrong_key": np.zeros((2, 2))})
     with pytest.raises(KeyError, match="pairs"):
         eval_families.load_kinfacew_pairs(kin_root, "bad_pairs.mat", "father-dau")
+
+
+def test_mean_pairwise_cosine_eliminates_multi_photo_inflation() -> None:
+    child_vec = _basis(0)
+    parent_a_single = l2_normalize(0.20 * _basis(0) + math.sqrt(1 - 0.20**2) * _basis(1))
+    # 5 photos of Parent B with identical cosine 0.20 to child and orthogonal intra-person spread.
+    parent_b_photos = tuple(
+        l2_normalize(0.20 * _basis(0) + math.sqrt(1 - 0.20**2) * _basis(10 + i))
+        for i in range(5)
+    )
+    assert mean_pairwise_cosine([child_vec], [parent_a_single]) == pytest.approx(0.20, abs=1e-6)
+    assert mean_pairwise_cosine([child_vec], parent_b_photos) == pytest.approx(0.20, abs=1e-6)
+
+    profile = CalibrationProfile(model_id="auraface_v1", mu_unrel=0.0, sigma_unrel=0.1)
+    child_emb = PersonEmbedding(
+        person_id="c",
+        label="Child",
+        embedding=child_vec,
+        num_photos_used=1,
+        num_photos_input=1,
+        warnings=(),
+        aligned_crops=(),
+        photo_embeddings=(child_vec,),
+    )
+    rel_a = PersonEmbedding(
+        person_id="a",
+        label="Parent A",
+        embedding=parent_a_single,
+        num_photos_used=1,
+        num_photos_input=1,
+        warnings=(),
+        aligned_crops=(),
+        photo_embeddings=(parent_a_single,),
+    )
+    rel_b = PersonEmbedding(
+        person_id="b",
+        label="Parent B",
+        embedding=aggregate_embeddings(parent_b_photos),
+        num_photos_used=5,
+        num_photos_input=5,
+        warnings=(),
+        aligned_crops=(),
+        photo_embeddings=parent_b_photos,
+    )
+    res = score_relatives(child_emb, [rel_a, rel_b], profile)
+    assert res.scores[0].raw_cosine == pytest.approx(0.20, abs=1e-6)
+    assert res.scores[1].raw_cosine == pytest.approx(0.20, abs=1e-6)
+    assert res.scores[0].relative_share_pct == pytest.approx(50.0, abs=1e-6)
+    assert res.scores[1].relative_share_pct == pytest.approx(50.0, abs=1e-6)
+
+
+def test_calibration_dir_absolute_mismatch_and_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # DEFAULT_CALIBRATION_DIR must stay valid when cwd changes.
+    monkeypatch.chdir(tmp_path)
+    assert DEFAULT_CALIBRATION_DIR.is_absolute()
+    assert (DEFAULT_CALIBRATION_DIR / "auraface_v1.json").is_file()
+
+    # Missing profile emits UserWarning.
+    with pytest.warns(UserWarning, match="Calibration profile not found"):
+        fb = load_calibration_profile("missing_model", calibration_dir=tmp_path)
+    assert fb.num_pairs == 0
+
+    # Wrong model_id inside JSON must raise ValueError.
+    mismatched = tmp_path / "auraface_v1.json"
+    mismatched.write_text(
+        CalibrationProfile(model_id="buffalo_l").model_dump_json(),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="model_id mismatch"):
+        load_calibration_profile("auraface_v1", calibration_dir=tmp_path)
+
+
+def test_eval_families_exif_rotation_and_error_resilience(tmp_path: Path) -> None:
+    # Create asymmetric image (wide red top bar on blue background) with EXIF rotate=6 (90° CW).
+    arr = np.zeros((40, 80, 3), dtype=np.uint8)
+    arr[:10, :, 0] = 255  # top strip red
+    exif = Image.Exif()
+    exif[274] = 6  # Orientation: Rotate 90 CW
+    rotated_path = tmp_path / "rotated.png"
+    Image.fromarray(arr, mode="RGB").save(rotated_path, exif=exif.tobytes())
+
+    loaded = eval_families.load_image_rgb(rotated_path)
+    assert loaded.shape == (80, 40, 3)
+
+    # Corrupt file and faceless family should not abort valid families.
+    fam_root = tmp_path / "families"
+    _save_tagged_image(fam_root / "fam_bad" / "Mom" / "m1.png", tag=250)
+    _save_tagged_image(fam_root / "fam_bad" / "child_1" / "c1.png", tag=250)
+    _save_tagged_image(fam_root / "fam_good" / "Mom" / "m1.png", tag=10)
+    (fam_root / "fam_good" / "Mom" / "corrupt.jpg").write_bytes(b"not-an-image")
+    _save_tagged_image(fam_root / "fam_good" / "child_1" / "c1.png", tag=10)
+
+    pipeline = FamilySimilarityPipeline(
+        detector=_CountingDetector(zero_face_tags={250}),
+        embedder=_CountingEmbedder({10: _basis(0)}),
+    )
+    summaries = eval_families.evaluate_families(fam_root, pipeline)
+    assert [s.family_name for s in summaries] == ["fam_good"]
+
+
+def test_calibrate_lfw_refuses_overwrite_on_failure_and_preserves_custom_slope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cal_dir = tmp_path / "cal"
+    cal_dir.mkdir()
+    existing = CalibrationProfile(
+        model_id="auraface_v1",
+        mu_unrel=0.05,
+        sigma_unrel=0.06,
+        logistic_slope=1.25,
+        num_pairs=500,
+    )
+    saved_path = save_calibration_profile(existing, calibration_dir=cal_dir)
+    original_text = saved_path.read_text(encoding="utf-8")
+
+    images = [make_tagged_rgb(tag, width=128, height=128) for tag in range(12)]
+    targets = np.array([idx // 3 for idx in range(12)])
+    monkeypatch.setattr(calibrate_lfw, "load_lfw_dataset", lambda data_home: (images, targets))
+    monkeypatch.setattr(
+        calibrate_lfw, "create_detector", lambda model_id, cache_dir: _CountingDetector()
+    )
+
+    # Broken embedder (orthogonal same-person vectors) -> sanity fails -> exit 1, file untouched.
+    monkeypatch.setattr(
+        calibrate_lfw,
+        "create_embedder",
+        lambda model_id, cache_dir: _CountingEmbedder({i: _basis(i) for i in range(12)}),
+    )
+    rc_fail = calibrate_lfw.main(
+        [
+            "--model",
+            "auraface_v1",
+            "--num-pairs",
+            "10",
+            "--same-pairs",
+            "4",
+            "--calibration-dir",
+            str(cal_dir),
+            "--data-home",
+            str(tmp_path / "lfw"),
+        ]
+    )
+    assert rc_fail == 1
+    assert saved_path.read_text(encoding="utf-8") == original_text
+
+    # Requesting more unrelated pairs than possible raises RuntimeError.
+    with pytest.raises(RuntimeError, match="Insufficient unrelated"):
+        calibrate_lfw.calibrate_from_dataset(
+            model_id="auraface_v1",
+            images=images[:2],
+            targets=[0, 1],
+            detector=_CountingDetector(),
+            embedder=_CountingEmbedder({0: _basis(0), 1: _basis(1)}),
+            num_pairs=10,
+            same_pairs=0,
+        )
+
+    # Good embedder preserves custom logistic_slope when overwriting.
+    good_vecs = {
+        idx: l2_normalize(_basis(idx // 3) + 0.05 * _basis(10 + idx)) for idx in range(12)
+    }
+    monkeypatch.setattr(
+        calibrate_lfw,
+        "create_embedder",
+        lambda model_id, cache_dir: _CountingEmbedder(good_vecs),
+    )
+    rc_ok = calibrate_lfw.main(
+        [
+            "--model",
+            "auraface_v1",
+            "--num-pairs",
+            "10",
+            "--same-pairs",
+            "4",
+            "--calibration-dir",
+            str(cal_dir),
+            "--data-home",
+            str(tmp_path / "lfw"),
+        ]
+    )
+    assert rc_ok == 0
+    reloaded = load_calibration_profile("auraface_v1", calibration_dir=cal_dir)
+    assert reloaded.logistic_slope == pytest.approx(1.25)
+    assert reloaded.num_pairs == 10
+
+
+def test_calibrate_lfw_zero_same_pairs_and_mismatched_existing_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    images = [make_tagged_rgb(tag, width=128, height=128) for tag in range(4)]
+    targets = np.array([0, 1, 2, 3])  # 1 photo per identity -> 0 same-person pairs possible
+    vecs = {i: _basis(i) for i in range(4)}
+
+    # 1. same_pairs=0 -> sanity passes, report says "0 requested".
+    report_req0 = calibrate_lfw.calibrate_from_dataset(
+        model_id="auraface_v1",
+        images=images,
+        targets=targets,
+        detector=_CountingDetector(),
+        embedder=_CountingEmbedder(vecs),
+        num_pairs=4,
+        same_pairs=0,
+        seed=1,
+    )
+    assert report_req0.rgb_sanity_ok is True
+    assert "skipped (0 requested)" in calibrate_lfw.format_report(
+        report_req0, tmp_path / "auraface_v1.json"
+    )
+
+    # 2. same_pairs=4 requested but 0 sampled -> sanity FAILS.
+    report_sampled0 = calibrate_lfw.calibrate_from_dataset(
+        model_id="auraface_v1",
+        images=images,
+        targets=targets,
+        detector=_CountingDetector(),
+        embedder=_CountingEmbedder(vecs),
+        num_pairs=4,
+        same_pairs=4,
+        seed=1,
+    )
+    assert report_sampled0.rgb_sanity_ok is False
+    text_fail = calibrate_lfw.format_report(report_sampled0, None)
+    assert "NOT SAVED" in text_fail
+    assert "0 same-person pairs sampled" in text_fail
+
+    # 3. Existing profile with wrong model_id exits 1 with friendly stderr error.
+    cal_dir = tmp_path / "cal_bad"
+    cal_dir.mkdir()
+    (cal_dir / "auraface_v1.json").write_text(
+        CalibrationProfile(model_id="buffalo_l").model_dump_json(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(calibrate_lfw, "load_lfw_dataset", lambda data_home: (images, targets))
+    monkeypatch.setattr(
+        calibrate_lfw, "create_detector", lambda model_id, cache_dir: _CountingDetector()
+    )
+    monkeypatch.setattr(
+        calibrate_lfw, "create_embedder", lambda model_id, cache_dir: _CountingEmbedder(vecs)
+    )
+    rc_mismatch = calibrate_lfw.main(
+        [
+            "--model",
+            "auraface_v1",
+            "--num-pairs",
+            "4",
+            "--same-pairs",
+            "0",
+            "--calibration-dir",
+            str(cal_dir),
+            "--data-home",
+            str(tmp_path / "lfw"),
+        ]
+    )
+    assert rc_mismatch == 1
+    assert "model_id mismatch" in capsys.readouterr().err

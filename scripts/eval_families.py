@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from face_roots.config import (
     DEFAULT_CACHE_DIR,
@@ -56,9 +56,13 @@ class KinFaceRelationResult:
 
 
 def load_image_rgb(path: Path) -> np.ndarray:
-    """Decode an image file into an in-memory (H, W, 3) uint8 RGB NumPy array."""
+    """Decode an image file (applying EXIF rotation) into an (H, W, 3) uint8 RGB array."""
     with Image.open(path) as img:
-        return np.ascontiguousarray(img.convert("RGB"), dtype=np.uint8)
+        try:
+            transposed = ImageOps.exif_transpose(img)
+        except (OSError, ValueError, SyntaxError, KeyError, TypeError, AttributeError):
+            transposed = img
+        return np.ascontiguousarray(transposed.convert("RGB"), dtype=np.uint8)
 
 
 def _list_image_files(folder: Path) -> list[Path]:
@@ -91,7 +95,18 @@ def discover_families(
             image_paths = _list_image_files(person_path)
             if not image_paths:
                 continue
-            images_rgb = [load_image_rgb(p) for p in image_paths]
+            images_rgb: list[np.ndarray] = []
+            for p in image_paths:
+                try:
+                    images_rgb.append(load_image_rgb(p))
+                except (UnidentifiedImageError, OSError, ValueError) as exc:
+                    print(f"[warn] skipping unreadable image {p}: {exc}")
+                    continue
+            if not images_rgb:
+                print(
+                    f"[warn] {family_path.name}/{person_path.name}: no readable images (skipped)"
+                )
+                continue
             person_name = person_path.name
             person = PersonInput(
                 person_id=f"{family_path.name}/{person_name}",
@@ -121,7 +136,11 @@ def evaluate_families(
                 f"{len(relatives)} relative(s) (need >=1 of each)"
             )
             continue
-        results = pipeline.compare_many(children, relatives)
+        try:
+            results = pipeline.compare_many(children, relatives)
+        except ValueError as exc:
+            print(f"[skip] {family_name}: {exc}")
+            continue
         summaries.append(FamilyEvalSummary(family_name=family_name, results=tuple(results)))
     return summaries
 
@@ -212,15 +231,19 @@ def _embed_path_cached(
         cache[path] = None
         return None
 
-    rgb = load_image_rgb(path)
-    faces = detector.detect(rgb)
-    if not faces:
+    try:
+        rgb = load_image_rgb(path)
+        faces = detector.detect(rgb)
+        if not faces:
+            cache[path] = None
+            return None
+
+        selected = max(faces, key=lambda f: f.area)
+        crop = align_face_112(rgb, selected.landmarks_5)
+        embedding = l2_normalize(embedder.embed(crop))
+    except (UnidentifiedImageError, OSError, ValueError):
         cache[path] = None
         return None
-
-    selected = max(faces, key=lambda f: f.area)
-    crop = align_face_112(rgb, selected.landmarks_5)
-    embedding = l2_normalize(embedder.embed(crop))
     cache[path] = embedding
     return embedding
 

@@ -6,8 +6,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-DEFAULT_CACHE_DIR = Path(".cache/models")
-DEFAULT_CALIBRATION_DIR = Path("calibration")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_IS_REPO_CHECKOUT = (_REPO_ROOT / "pyproject.toml").is_file()
+DEFAULT_CACHE_DIR = (
+    _REPO_ROOT / ".cache" / "models" if _IS_REPO_CHECKOUT else Path(".cache/models")
+)
+DEFAULT_CALIBRATION_DIR = (
+    _REPO_ROOT / "calibration"
+    if _IS_REPO_CHECKOUT and (_REPO_ROOT / "calibration").is_dir()
+    else Path("calibration")
+)
 MIN_FACE_PX = 60.0
 MAX_PHOTOS_PER_PERSON = 5
 EMBEDDING_DIM = 512

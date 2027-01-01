@@ -308,3 +308,76 @@ def test_no_forbidden_imports_in_src() -> None:
                 if top in forbidden:
                     offenders.append(f"{py_file}: from {node.module} import ...")
     assert offenders == [], f"Forbidden imports detected: {offenders}"
+
+
+def test_pipeline_resilience_and_calibration_model_id_guard() -> None:
+    # Mismatched calibration model_id must be rejected.
+    wrong_profile = CalibrationProfile(model_id="buffalo_l")
+    with pytest.raises(ValueError, match="model_id mismatch"):
+        FamilySimilarityPipeline(
+            FakeDetector(),
+            FakeEmbedder(model_id="auraface_v1"),
+            calibration=wrong_profile,
+        )
+
+    # Degenerate landmarks in one photo warn and keep other good photos.
+    def handler(img: np.ndarray) -> list:
+        tag = int(img[0, 0, 0])
+        if tag == 99:
+            return []
+        if tag == 88:
+            from face_roots.types import DetectedFace
+
+            return [
+                DetectedFace(
+                    bbox=(10.0, 10.0, 100.0, 100.0),
+                    score=0.9,
+                    landmarks_5=np.full((5, 2), 50.0, dtype=np.float32),
+                    face_size_px=90.0,
+                )
+            ]
+        return [make_face()]
+
+    pipeline = FamilySimilarityPipeline(FakeDetector(handler=handler), FakeEmbedder())
+    emb = pipeline.embed_person(
+        PersonInput("p1", "Parent", [make_tagged_rgb(88), make_tagged_rgb(10)])
+    )
+    assert emb.num_photos_used == 1
+    assert any("alignment/embedding failed" in w for w in emb.warnings)
+
+    # One faceless child in the middle must not cancel or misalign other valid children.
+    results = pipeline.compare_many(
+        children=[
+            PersonInput("c1", "Child 1", [make_tagged_rgb(20)]),
+            PersonInput("c_bad", "Faceless Child", [make_tagged_rgb(99)]),
+            PersonInput("c3", "Child 3", [make_tagged_rgb(21)]),
+        ],
+        relatives=[
+            PersonInput("r_ok", "Mom", [make_tagged_rgb(10)]),
+            PersonInput("r_bad", "Ghost Relative", [make_tagged_rgb(99)]),
+        ],
+    )
+    assert [r.child_id for r in results] == ["c1", "c3"]
+    assert [r.child_label for r in results] == ["Child 1", "Child 3"]
+    assert all(len(r.relative_embeddings) == 1 for r in results)
+    # Relative skip warning propagates to EVERY child result.
+    assert all("Ghost Relative" in "\n".join(r.warnings) for r in results)
+    # Child skip warning is preserved on results[0].
+    assert "Faceless Child" in "\n".join(results[0].warnings)
+
+
+def test_pipeline_loads_committed_calibration_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    pipeline = FamilySimilarityPipeline(FakeDetector(), FakeEmbedder(model_id="auraface_v1"))
+    assert pipeline.calibration.model_id == "auraface_v1"
+    assert pipeline.calibration.num_pairs > 0
+
+    with pytest.warns(UserWarning, match="Calibration profile not found"):
+        fallback_pipeline = FamilySimilarityPipeline(
+            FakeDetector(),
+            FakeEmbedder(model_id="uncalibrated_test_model"),
+        )
+    assert fallback_pipeline.calibration.num_pairs == 0
