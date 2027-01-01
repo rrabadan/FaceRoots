@@ -13,7 +13,10 @@ from PIL import Image
 from app.gradio_app import (
     BADGE_BALANCED,
     BADGE_LOW_MATCH,
+    MAX_CHILDREN,
+    MAX_RELATIVES,
     build_app,
+    configure_gradio_temp_dir,
     decode_image_to_rgb,
     format_license_badge,
     run_comparison,
@@ -108,7 +111,7 @@ def test_build_app_compare_handler_wiring() -> None:
     child_names = ["Child 1", "Child 2", "Child 3", "Child 4"]
     child_files = [[_png_bytes(30)], None, None, None]
 
-    status, results_html, warnings_html, gallery, debug_md = compare_dep.fn(
+    status, results_html, warnings_html, crops_html, debug_md, *cleared_files = compare_dep.fn(
         "auraface_v1",
         2,
         1,
@@ -120,8 +123,10 @@ def test_build_app_compare_handler_wiring() -> None:
     assert "AuraFace" in status
     assert "Closest match: Mom" in results_html
     assert warnings_html == ""
-    assert len(gallery) == 3
+    assert crops_html.count("data:image/png;base64,") == 3
     assert "mu_unrel" in debug_md
+    assert len(cleared_files) == MAX_RELATIVES + MAX_CHILDREN
+    assert all(update.get("value") is None for update in cleared_files)
 
 
 def test_license_badge_switches_between_models() -> None:
@@ -413,3 +418,154 @@ def test_ephemeral_privacy_writes_zero_files_to_disk(
         pipeline_factory=factory,
     )
     assert list(tmp_path.rglob("*")) == []
+
+
+def test_configure_gradio_temp_dir_uses_dev_shm_and_respects_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path))
+    assert configure_gradio_temp_dir() == tmp_path
+
+    monkeypatch.delenv("GRADIO_TEMP_DIR", raising=False)
+    shm = Path("/dev/shm")
+    if shm.is_dir():
+        chosen = configure_gradio_temp_dir()
+        assert chosen is not None
+        assert chosen.is_relative_to(shm)
+
+
+def test_gradio_http_upload_cleanup_inline_crops_and_no_second_client_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.testclient import TestClient
+
+    temp_dir = tmp_path / "gradio_tmp"
+    temp_dir.mkdir()
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(temp_dir))
+
+    mom = _basis_vec(0)
+    dad = _basis_vec(1)
+    kid = l2_normalize(0.9 * mom + 0.1 * dad)
+    demo = build_app(pipeline_factory=_make_factory({10: mom, 20: dad, 30: kid}))
+    assert demo.delete_cache == (60, 60)
+
+    asgi_app = gr.routes.App.create_app(demo)
+    client_a = TestClient(asgi_app)
+    client_b = TestClient(asgi_app)
+
+    uploaded_paths: list[str] = []
+    for name, tag in (("mom.png", 10), ("dad.png", 20), ("kid.png", 30)):
+        resp = client_a.post(
+            "/gradio_api/upload",
+            files={"files": (name, _png_bytes(tag), "image/png")},
+        )
+        assert resp.status_code == 200, resp.text
+        uploaded_paths.extend(resp.json())
+
+    assert len(uploaded_paths) == 3
+    for p in uploaded_paths:
+        assert Path(p).is_file()
+        assert Path(p).resolve().is_relative_to(temp_dir.resolve())
+
+    compare_dep = next(dep for dep in demo.fns.values() if dep.fn.__name__ == "_handle_compare")
+    rel_names = ["Mom", "Dad", "Grandparent", "Aunt", "Uncle", "Relative 6"]
+    rel_files = [[uploaded_paths[0]], [uploaded_paths[1]], None, None, None, None]
+    child_names = ["Child 1", "Child 2", "Child 3", "Child 4"]
+    child_files = [[uploaded_paths[2]], None, None, None]
+
+    status, results_html, warnings_html, crops_html, debug_md, *_ = compare_dep.fn(
+        "auraface_v1",
+        2,
+        1,
+        *rel_names,
+        *rel_files,
+        *child_names,
+        *child_files,
+    )
+    assert "Closest match: Mom" in results_html
+    assert warnings_html == ""
+    assert crops_html.count("data:image/png;base64,") == 3
+    assert "mu_unrel" in debug_md
+    assert "runs locally" not in status.lower()
+
+    # All uploaded files must be deleted immediately and zero image files left behind.
+    for p in uploaded_paths:
+        assert not Path(p).exists()
+        dl = client_b.get(f"/gradio_api/file={p}")
+        assert dl.status_code in (403, 404)
+
+    remaining_images = [
+        p for p in temp_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".png", ".jpg"}
+    ]
+    assert remaining_images == []
+
+
+def test_decode_limits_and_photo_cap_before_decode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.gradio_app as gradio_mod
+
+    # Oversized bytes rejected before decoding.
+    with pytest.raises(ValueError, match="file size"):
+        decode_image_to_rgb(b"x" * 1024, max_bytes=128)
+
+    # Oversized file on disk rejected before reading.
+    big_file = tmp_path / "big.png"
+    big_file.write_bytes(b"x" * 1024)
+    with pytest.raises(ValueError, match="file size"):
+        decode_image_to_rgb(big_file, max_bytes=128)
+
+    # Oversized pixel dimensions rejected before full decode.
+    wide_png = _png_bytes(10, width=200, height=200)
+    with pytest.raises(ValueError, match="pixel limit"):
+        decode_image_to_rgb(wide_png, max_pixels=10_000)
+
+    # 12 uploads with corrupt 6th photo: only first 5 decoded, corrupt 6th ignored.
+    decode_calls = 0
+    real_decode = gradio_mod.decode_image_to_rgb
+
+    def counting_decode(item, **kwargs):
+        nonlocal decode_calls
+        decode_calls += 1
+        return real_decode(item, **kwargs)
+
+    monkeypatch.setattr(gradio_mod, "decode_image_to_rgb", counting_decode)
+    mom_uploads = [_png_bytes(10) for _ in range(5)] + [b"corrupt-6th"] + [
+        _png_bytes(10) for _ in range(6)
+    ]
+    factory = _make_factory({10: _basis_vec(0), 20: _basis_vec(1), 30: _basis_vec(0)})
+    status, results_html, warnings_html, gallery, debug_md = run_comparison(
+        model_id="auraface_v1",
+        relatives_input=[("Mom", mom_uploads), ("Dad", [_png_bytes(20)])],
+        children_input=[("Child", [_png_bytes(30)])],
+        pipeline_factory=factory,
+    )
+    assert "Unable to complete" not in results_html
+    assert "first 5 of 12" in warnings_html
+    assert "| Mom | Relative | 5 | 12 |" in debug_md
+    assert decode_calls == 7  # 5 Mom + 1 Dad + 1 Child (photos 6..12 never decoded)
+    assert len(gallery) == 7
+
+    # One corrupt photo alongside a good photo warns and succeeds.
+    _, results_html2, warnings_html2, gallery2, _ = run_comparison(
+        model_id="auraface_v1",
+        relatives_input=[("Mom", [b"corrupt", _png_bytes(10)]), ("Dad", [_png_bytes(20)])],
+        children_input=[("Child", [_png_bytes(30)])],
+        pipeline_factory=factory,
+    )
+    assert "Unable to complete" not in results_html2
+    assert "unreadable" in warnings_html2.lower()
+    assert len(gallery2) == 3
+
+
+def test_privacy_banner_wording_is_accurate() -> None:
+    demo = build_app(pipeline_factory=_make_factory({}))
+    html_values = [b.value for b in demo.blocks.values() if isinstance(b, gr.HTML) and b.value]
+    banner = next(v for v in html_values if "Privacy" in v)
+    assert "runs locally" not in banner.lower()
+    assert "never saved to disk" not in banner.lower()
+    assert "/dev/shm" in banner
+    assert "inline" in banner.lower()

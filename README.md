@@ -7,7 +7,9 @@ Ephemeral computer-vision Proof of Concept (PoC) that compares 1–5 face photos
 
 ## Privacy Guarantee
 
-All uploaded images are decoded and processed **strictly in memory (RAM)** as `uint8` NumPy RGB arrays. Neither the pipeline nor the Gradio UI persists copies of user photos or aligned crops to disk.
+The core `FamilySimilarityPipeline` decodes and processes images **strictly in memory (RAM)** as `uint8` NumPy RGB arrays and never writes user photos or aligned crops to disk.
+
+In the **Gradio web UI**, temporary uploads are routed to RAM-backed storage (`/dev/shm` when available), deleted immediately after each comparison (with a 60-second `delete_cache` backstop), and aligned face crops are rendered inline as base64 PNG data URIs rather than saved to cache files. When hosted remotely, uploaded photos are sent to that server for ephemeral CPU processing.
 
 ## Model Registry & Licensing
 
@@ -55,7 +57,7 @@ uv run python app/gradio_app.py
 
 Key PoC capabilities:
 - **Model switcher** (`auraface_v1` Apache-2.0 default vs. `buffalo_l` non-commercial research) with live license notice.
-- **Ephemeral RAM-only processing** with an explicit privacy banner.
+- **Ephemeral processing** with RAM-backed Gradio temp storage (`/dev/shm`), immediate post-run upload deletion, inline base64 crops, and an explicit privacy notice.
 - **1–5 photos per person** across default Parent A / Parent B, extensible extra relatives (e.g., grandparent, aunt, uncle), and 1+ children (`compare_many`).
 - **Interpretable outputs**: winner / **Balanced / Too close to call** / **Low overall resemblance** badges, calibrated 0–100% likeness scores, relative percentage split, aligned `112×112` face crop gallery thumbnails, quality warning banners (`no_face`, `multiple_faces`, `small_face`), and a collapsible **Advanced / Debug** accordion showing raw cosine similarity, z-scores, photo counts, and active calibration stats.
 
