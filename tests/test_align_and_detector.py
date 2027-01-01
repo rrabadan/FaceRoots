@@ -460,6 +460,86 @@ def test_align_face_112_antialias_downscale_on_large_noisy_image() -> None:
     assert mae < 10.0
 
 
+def test_align_face_112_pre_downscale_preserves_subpixel_alignment() -> None:
+    dst = align_mod.ARCFACE_DST_LANDMARKS_112.astype(np.float64)
+    # Exact analytic linear gradient on both 250x250 and 2500x2500 grids (pixel-center aligned).
+    ys_s, xs_s = np.mgrid[:250, :250]
+    small = np.stack(
+        [
+            np.rint(np.clip((xs_s + 0.5) / 250.0 * 255.0, 0, 255)),
+            np.rint(np.clip((ys_s + 0.5) / 250.0 * 255.0, 0, 255)),
+            np.rint(np.clip(((xs_s + 0.5) + (ys_s + 0.5)) / 500.0 * 255.0, 0, 255)),
+        ],
+        axis=-1,
+    ).astype(np.uint8)
+    ys_b, xs_b = np.mgrid[:2500, :2500]
+    big = np.stack(
+        [
+            np.rint(np.clip((xs_b + 0.5) / 2500.0 * 255.0, 0, 255)),
+            np.rint(np.clip((ys_b + 0.5) / 2500.0 * 255.0, 0, 255)),
+            np.rint(np.clip(((xs_b + 0.5) + (ys_b + 0.5)) / 5000.0 * 255.0, 0, 255)),
+        ],
+        axis=-1,
+    ).astype(np.uint8)
+
+    lm_small = dst * 1.5 + np.array([40.0, 40.0], dtype=np.float64)
+    lm_big = (lm_small + 0.5) * 10.0 - 0.5
+
+    ref_crop = align_mod.align_face_112(small, lm_small)
+    aligned_big = align_mod.align_face_112(big, lm_big)
+    mae = float(np.mean(np.abs(aligned_big.astype(np.float32) - ref_crop.astype(np.float32))))
+    assert mae < 1.0
+
+
+def test_scrfd_detector_padded_retry_overlap_filter_and_unclipped_landmarks() -> None:
+    from face_roots.types import DetectedFace
+
+    empty_det = det_mod.SCRFDDetector(onnx_path=Path("dummy.onnx"), session=_FakeOnnxSession([]))
+
+    class _StubDetector(det_mod.SCRFDDetector):
+        def __init__(self, responses: list[list[DetectedFace]]) -> None:
+            self._responses = responses
+            self._idx = 0
+            self.pad_retry_ratio = 0.25
+
+        def _detect_once(self, image_rgb: np.ndarray) -> list[DetectedFace]:
+            res = self._responses[self._idx]
+            self._idx += 1
+            return res
+
+    # Orig 200x200 -> pad=50 -> padded 300x300.
+    # Box 1 (mostly inside left padding: x in [0, 80] => only [50, 80] = 37.5% inside) -> dropped.
+    mostly_pad = DetectedFace(
+        bbox=(0.0, 80.0, 80.0, 180.0),
+        score=0.99,
+        landmarks_5=np.array(
+            [[20.0, 110.0], [60.0, 110.0], [40.0, 130.0], [25.0, 155.0], [55.0, 155.0]],
+            dtype=np.float32,
+        ),
+        face_size_px=80.0,
+    )
+    # Box 2 (straddling left border: x in [40, 140] => [50, 140] = 90% inside) -> kept,
+    # bbox clipped to x1=0.0, landmark at x=45 stays unclipped at -5.0.
+    straddle = DetectedFace(
+        bbox=(40.0, 80.0, 140.0, 180.0),
+        score=0.91,
+        landmarks_5=np.array(
+            [[45.0, 110.0], [110.0, 110.0], [80.0, 130.0], [55.0, 155.0], [105.0, 155.0]],
+            dtype=np.float32,
+        ),
+        face_size_px=100.0,
+    )
+
+    assert empty_det.pad_retry_ratio == 0.25
+    det = _StubDetector([[], [mostly_pad, straddle]])
+    faces = det.detect(np.zeros((200, 200, 3), dtype=np.uint8))
+    assert len(faces) == 1
+    assert faces[0].bbox == pytest.approx((0.0, 30.0, 90.0, 130.0))
+    assert faces[0].face_size_px == pytest.approx(90.0)
+    assert faces[0].landmarks_5[0, 0] == pytest.approx(-5.0)
+    assert faces[0].landmarks_5[1, 0] == pytest.approx(60.0)
+
+
 def test_scrfd_detector_uses_cpu_provider(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

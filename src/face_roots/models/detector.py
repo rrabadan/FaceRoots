@@ -375,7 +375,12 @@ class SCRFDDetector:
         )
 
     def detect(self, image_rgb: np.ndarray) -> list[DetectedFace]:
-        """Detect faces and 5-point landmarks in an (H, W, 3) uint8 RGB image."""
+        """Detect faces and 5-point landmarks in an (H, W, 3) uint8 RGB image.
+
+        When the initial pass finds zero faces and ``pad_retry_ratio > 0``, retries once on
+        a zero-padded border image to recover tightly cropped faces. Images with no face
+        therefore run the detector twice; pass ``pad_retry_ratio=0.0`` to disable the retry.
+        """
         _validate_rgb_image(image_rgb)
         faces = self._detect_once(image_rgb)
         if faces or self.pad_retry_ratio <= 0.0:
@@ -404,11 +409,13 @@ class SCRFDDetector:
             ny1 = max(0.0, min(float(orig_h), y1 - pad_y))
             nx2 = max(0.0, min(float(orig_w), x2 - pad_x))
             ny2 = max(0.0, min(float(orig_h), y2 - pad_y))
-            if nx2 <= nx1 or ny2 <= ny1:
+            raw_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+            clipped_area = max(0.0, nx2 - nx1) * max(0.0, ny2 - ny1)
+            if nx2 <= nx1 or ny2 <= ny1 or raw_area <= 0.0 or clipped_area < 0.5 * raw_area:
                 continue
             lm = face.landmarks_5.copy()
-            lm[:, 0] = np.clip(lm[:, 0] - pad_x, 0.0, float(orig_w))
-            lm[:, 1] = np.clip(lm[:, 1] - pad_y, 0.0, float(orig_h))
+            lm[:, 0] -= float(pad_x)
+            lm[:, 1] -= float(pad_y)
             unpadded.append(
                 DetectedFace(
                     bbox=(nx1, ny1, nx2, ny2),
