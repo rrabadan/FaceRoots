@@ -21,7 +21,7 @@ tags:
 
 [![Live Demo on Hugging Face Spaces](https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-md.svg)](https://huggingface.co/spaces/irabadan/FaceRoots)
 
-Ephemeral computer-vision Proof of Concept (PoC) that compares 1+ people (subjects) against 2+ relatives (parents, grandparents, siblings, aunts/uncles, etc.) using 1–5 face photos per person and outputs:
+Ephemeral computer-vision app that compares 1+ people (subjects) against 2+ relatives (parents, grandparents, siblings, aunts/uncles, etc.) using 1–5 face photos per person and outputs:
 
 1. **Calibrated per-relative likeness (0–100%)** anchored against an empirical LFW unrelated-face baseline.
 2. **Relative percentage split** across selected relatives (temperature-scaled softmax over z-scores), with **"Balanced / Too close to call"** and **"Low overall resemblance"** badges.
@@ -30,7 +30,7 @@ Ephemeral computer-vision Proof of Concept (PoC) that compares 1+ people (subjec
 
 The core `FamilySimilarityPipeline` decodes and processes images **strictly in memory (RAM)** as `uint8` NumPy RGB arrays and never writes user photos or aligned crops to disk.
 
-In the **Gradio web UI**, temporary uploads are routed to RAM-backed storage (`/dev/shm` when available), deleted immediately after each comparison (with a ~1–2 minute `delete_cache` backstop for unsubmitted uploads), and aligned face crops are rendered inline as base64 PNG data URIs rather than saved to cache files. Because Gradio deduplicates identical uploads by content hash, single-user or low-concurrency use is the intended PoC mode. If an operator explicitly sets `GRADIO_TEMP_DIR`, that directory is respected as-is and the operator owns its storage backing and permissions. When hosted remotely, uploaded photos are sent to that server for ephemeral CPU processing.
+In the **Gradio web UI**, temporary uploads are routed to RAM-backed storage (`/dev/shm` when available), deleted immediately after each comparison (with a ~1–2 minute `delete_cache` backstop for unsubmitted uploads), and aligned face crops are rendered inline as base64 PNG data URIs rather than saved to cache files. Because Gradio deduplicates identical uploads by content hash, single-user or low-concurrency use is the intended mode. If an operator explicitly sets `GRADIO_TEMP_DIR`, that directory is respected as-is and the operator owns its storage backing and permissions. When hosted remotely, uploaded photos are sent to that server for ephemeral CPU processing.
 
 ## Model Registry & Licensing
 
@@ -68,7 +68,7 @@ uv run python scripts/calibrate_lfw.py --model buffalo_l --num-pairs 1000
 uv run pytest
 ```
 
-## Gradio PoC UI
+## Gradio Web UI
 
 Launch the interactive local web UI:
 
@@ -76,7 +76,7 @@ Launch the interactive local web UI:
 uv run python app/gradio_app.py
 ```
 
-Key PoC capabilities:
+Key capabilities:
 - **Model switcher** (`auraface_v1` Apache-2.0 default vs. `buffalo_l` non-commercial research) with live license notice.
 - **Ephemeral processing** with RAM-backed Gradio temp storage (`/dev/shm`), immediate post-run upload deletion, inline base64 crops, and an explicit privacy notice.
 - **1–5 photos per person** with editable defaults (**Person to Compare**, **Relative 1**, **Relative 2**, plus **`+ Add Person`** / **`+ Add Relative`** for extra subjects and relatives such as parents, grandparents, siblings, aunts, or uncles) via `compare_many`.
@@ -91,7 +91,7 @@ FaceRoots is deployed as a ZeroGPU Gradio Space (ONNX Runtime with CUDA/CPU fall
 - **Entrypoint**: [`app/hf_space.py`](app/hf_space.py) (configured via `app_file` in the YAML frontmatter above; avoids shadowing the `app/` package).
 - **Dependencies**: [`requirements.txt`](requirements.txt) (pure-wheel runtime dependencies only — zero PyTorch, zero `insightface`).
 - **Model restriction**: Hosted Space runs Apache-2.0 **`auraface_v1`** only (`buffalo_l` stays available for local non-commercial comparison). Weights are prefetched at container startup in `main()`, while imports and `build_app()` remain offline-safe.
-- **Public Space notice**: Hosted Space deployments display a notice recommending local execution (`uv run python app/gradio_app.py`) for private, sensitive, or children's photos.
+- **Privacy banner**: A single banner explains ephemeral `/dev/shm` temp storage, immediate post-run upload deletion, inline base64 crops, and optional local execution (`uv run python app/gradio_app.py`) for maximum privacy with personal photos.
 
 ## Local Family & KinFaceW-II Evaluation
 

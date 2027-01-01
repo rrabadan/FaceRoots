@@ -1,4 +1,4 @@
-"""Interactive Gradio PoC UI for FaceRoots (ephemeral in-memory processing)."""
+"""Interactive Gradio UI for FaceRoots (ephemeral in-memory processing)."""
 
 from __future__ import annotations
 
@@ -378,7 +378,7 @@ def format_license_badge(model_id: str) -> str:
         'style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;'
         'border-radius:10px;padding:10px 14px;font-size:0.9rem;">'
         f"<strong>Non-commercial research only:</strong> {safe_name} "
-        f"(License: <code>{safe_license}</code>). For PoC comparison and evaluation only."
+        f"(License: <code>{safe_license}</code>). For local comparison and evaluation only."
         "</div>"
     )
 
@@ -1061,7 +1061,7 @@ def run_comparison(
     num_relatives_used = len(results[0].relative_embeddings)
     status_md = (
         f"Compared **{len(results)}** person(s) against **{num_relatives_used}** relative(s) "
-        f"using **{spec.display_name}** (ephemeral CPU inference; uploads deleted after scoring)."
+        f"using **{spec.display_name}** (ephemeral ONNX inference; uploads deleted after scoring)."
     )
     return status_md, results_html, warnings_html, gallery_items, debug_md
 
@@ -1100,22 +1100,18 @@ def build_app(
     pipeline_factory: PipelineFactory | None = None,
     *,
     allowed_model_ids: Sequence[str] | None = None,
-    show_public_space_notice: bool | None = None,
 ) -> gr.Blocks:
-    """Construct the Gradio PoC interface without loading model weights."""
+    """Construct the Gradio interface without loading model weights."""
     configure_gradio_temp_dir()
     allowed = resolve_allowed_model_ids(allowed_model_ids)
     default_model = DEFAULT_MODEL_ID if DEFAULT_MODEL_ID in allowed else allowed[0]
-    show_notice = (
-        is_hosted_space() if show_public_space_notice is None else show_public_space_notice
-    )
 
     with gr.Blocks(
-        title="FaceRoots — Family Resemblance PoC",
+        title="FaceRoots — Family Resemblance",
         delete_cache=_GRADIO_DELETE_CACHE,
     ) as demo:
         demo.max_file_size = MAX_UPLOAD_BYTES
-        gr.Markdown("# FaceRoots — Family Resemblance PoC")
+        gr.Markdown("# FaceRoots — Family Resemblance")
         gr.Markdown(
             "Compare any person against 2 or more relatives (parents, grandparents, siblings, "
             "aunts/uncles) using 1–5 photos per person."
@@ -1127,25 +1123,14 @@ def build_app(
             "<strong>Ephemeral Privacy Design:</strong> "
             "The web interface stores temporary uploads in RAM-backed storage "
             "(<code>/dev/shm</code> when available) and deletes them immediately after each run "
-            "(with a ~1–2 min cleanup backstop for unsubmitted uploads). Inference runs on CPU "
-            "via pure ONNX, renders "
+            "(with a ~1–2 min cleanup backstop for unsubmitted uploads). Inference runs "
+            "ephemerally via pure ONNX, renders "
             "aligned face crops inline without saving crop files, and discards image arrays "
             "after scoring. When hosted remotely, photos are sent to that server for ephemeral "
-            "processing."
+            "processing—for maximum privacy with personal photos, you can also run FaceRoots "
+            "locally."
             "</div>"
         )
-        if show_notice:
-            gr.HTML(
-                '<div class="ff-banner ff-warning-banner" '
-                'style="background:#fffbeb;border:1px solid #f59e0b;color:#78350f;'
-                'border-radius:10px;padding:12px 16px;margin:4px 0 10px 0;">'
-                "<strong>Public Space Notice:</strong> "
-                "This hosted demo processes uploads ephemerally on the server CPU. "
-                "For private, sensitive, or children's photos, please run FaceRoots locally "
-                "(<code>uv run python app/gradio_app.py</code>) instead of uploading them to a "
-                "public Space."
-                "</div>"
-            )
         gr.Markdown(
             "*Note:* Scores reflect visual similarity and can be influenced by age and gender "
             "similarity."
@@ -1400,9 +1385,8 @@ def main(
     *,
     allowed_model_ids: Sequence[str] | None = None,
     prefetch_default_model: bool = False,
-    show_public_space_notice: bool | None = None,
 ) -> None:
-    """Launch the Gradio PoC server with RAM-backed temp storage and upload limits."""
+    """Launch the Gradio server with RAM-backed temp storage and upload limits."""
     configure_gradio_temp_dir()
     allowed = resolve_allowed_model_ids(allowed_model_ids)
     default_model = DEFAULT_MODEL_ID if DEFAULT_MODEL_ID in allowed else allowed[0]
@@ -1431,10 +1415,7 @@ def main(
 
         signal.signal(signal.SIGTERM, _handle_sigterm)
 
-    demo = build_app(
-        allowed_model_ids=allowed,
-        show_public_space_notice=show_public_space_notice,
-    )
+    demo = build_app(allowed_model_ids=allowed)
     launch_kwargs: dict[str, Any] = {
         "css": APP_CSS,
         "max_file_size": MAX_UPLOAD_BYTES,

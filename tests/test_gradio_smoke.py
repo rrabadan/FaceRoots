@@ -1,4 +1,4 @@
-"""Offline smoke tests for the Gradio PoC UI (no model weights or network required)."""
+"""Offline smoke tests for the Gradio UI (no model weights or network required)."""
 
 from __future__ import annotations
 
@@ -135,6 +135,8 @@ def test_build_app_succeeds_offline_without_invoking_factory() -> None:
     assert "mean pairwise cosine" in explainer_text
     assert "z-score" in explainer_text
     assert "softmax" in explainer_text
+    html_values = [str(b.value) for b in app.blocks.values() if isinstance(b, gr.HTML) and b.value]
+    assert "poc" not in "\n".join([*markdown_values, *html_values]).lower()
 
 
 def test_build_app_compare_handler_wiring() -> None:
@@ -837,9 +839,10 @@ def test_space_id_and_env_allowed_models_behavior(monkeypatch: pytest.MonkeyPatc
     assert dd.interactive is False
 
     html_values = [b.value for b in space_app.blocks.values() if isinstance(b, gr.HTML) and b.value]
-    notice = next(v for v in html_values if "Public Space Notice" in v)
-    assert "local" in notice.lower()
-    assert "children" in notice.lower()
+    assert not any("Public Space Notice" in v for v in html_values)
+    banner = next(v for v in html_values if "Privacy" in v)
+    assert "run faceroots locally" in banner.lower()
+    assert "personal photos" in banner.lower()
 
     # FACEROOTS_ALLOWED_MODELS overrides SPACE_ID default.
     monkeypatch.setenv("FACEROOTS_ALLOWED_MODELS", "auraface_v1, buffalo_l, auraface_v1")
