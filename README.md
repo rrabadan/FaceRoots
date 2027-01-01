@@ -1,3 +1,17 @@
+---
+title: FaceRoots
+emoji: 🌿
+colorFrom: blue
+colorTo: emerald
+sdk: gradio
+sdk_version: 6.34.0
+python_version: 3.12
+app_file: app/hf_space.py
+license: apache-2.0
+pinned: false
+short_description: Ephemeral multi-relative family facial resemblance PoC (AuraFace ONNX)
+---
+
 # FaceRoots
 
 Ephemeral computer-vision Proof of Concept (PoC) that compares 1+ people (subjects) against 2+ relatives (parents, grandparents, siblings, aunts/uncles, etc.) using 1–5 face photos per person and outputs:
@@ -61,6 +75,14 @@ Key PoC capabilities:
 - **1–5 photos per person** with editable defaults (**Person to Compare**, **Relative 1**, **Relative 2**, plus **`+ Add Person`** / **`+ Add Relative`** for extra subjects and relatives such as parents, grandparents, siblings, aunts, or uncles) via `compare_many`.
 - **Transparency note** reminding users that scores reflect visual similarity and can be influenced by age and gender similarity.
 - **Interpretable outputs**: winner / **Balanced / Too close to call** / **Low overall resemblance** badges, calibrated 0–100% likeness scores, relative percentage split, aligned `112×112` face crop gallery thumbnails, quality warning banners (`no_face`, `multiple_faces`, `small_face`), and a collapsible **Advanced / Debug** accordion showing raw cosine similarity, z-scores, photo counts, and active calibration stats.
+
+## Hugging Face Space Deployment
+
+FaceRoots is prepared for deployment as a CPU-only Gradio Space using:
+- **Entrypoint**: [`app/hf_space.py`](app/hf_space.py) (configured via `app_file` in the YAML frontmatter above; avoids shadowing the `app/` package).
+- **Dependencies**: [`requirements.txt`](requirements.txt) (pure-wheel runtime dependencies only — zero PyTorch, zero `insightface`).
+- **Model restriction**: Hosted Space runs Apache-2.0 **`auraface_v1`** only (`buffalo_l` stays available for local non-commercial comparison). Weights are prefetched at container startup in `main()`, while imports and `build_app()` remain offline-safe.
+- **Public Space notice**: Hosted Space deployments display a notice recommending local execution (`uv run python app/gradio_app.py`) for private, sensitive, or children's photos.
 
 ## Local Family & KinFaceW-II Evaluation
 

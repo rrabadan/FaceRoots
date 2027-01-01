@@ -1,0 +1,31 @@
+"""Hugging Face Space entrypoint for FaceRoots (AuraFace-v1 Apache-2.0 only)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC_DIR = _REPO_ROOT / "src"
+
+for _path in (str(_SRC_DIR), str(_REPO_ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from app.gradio_app import main as launch_gradio_app  # noqa: E402
+from face_roots.config import DEFAULT_MODEL_ID  # noqa: E402
+
+SPACE_ALLOWED_MODELS: tuple[str, ...] = (DEFAULT_MODEL_ID,)
+
+
+def launch_space() -> None:
+    """Prefetch Apache-2.0 AuraFace-v1 and launch the Space UI with public notice."""
+    launch_gradio_app(
+        allowed_model_ids=SPACE_ALLOWED_MODELS,
+        prefetch_default_model=True,
+        show_public_space_notice=True,
+    )
+
+
+if __name__ == "__main__":
+    launch_space()

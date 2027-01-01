@@ -36,6 +36,7 @@ FaceRoots/
 ├── .gitignore                          # Ignores .venv/, .cache/, data/raw/, __pycache__/, *.onnx
 ├── .python-version                     # Pins Python 3.12 for uv
 ├── pyproject.toml                      # uv project config, pure-wheel dependencies, ruff & pytest
+├── requirements.txt                    # Pure-wheel runtime dependencies for Hugging Face Spaces
 ├── uv.lock                             # Locked reproducible dependency graph
 ├── README.md                           # Quickstart, ephemeral privacy guarantee, licensing notes
 ├── docs/
@@ -58,7 +59,8 @@ FaceRoots/
 │       │   └── metrics.py              # Mean embedding, cosine, z-score, logistic %, softmax
 │       └── pipeline.py                 # Ephemeral in-memory orchestrator: images -> ComparisonResult
 ├── app/
-│   └── gradio_app.py                   # Interactive Gradio UI (model switcher: auraface_v1 / buffalo_l)
+│   ├── gradio_app.py                   # Interactive Gradio UI (model switcher: auraface_v1 / buffalo_l)
+│   └── hf_space.py                     # Hugging Face Space entrypoint (auraface_v1-only + notice)
 ├── scripts/
 │   ├── prefetch_models.py              # Downloads auraface_v1 and/or buffalo_l into .cache/models/
 │   ├── calibrate_lfw.py                # Computes & saves LFW unrelated baseline JSON per model

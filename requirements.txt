@@ -1,0 +1,8 @@
+# Pure-wheel runtime dependencies for Hugging Face Spaces (zero PyTorch / insightface).
+# Gradio is installed by the Spaces runtime via sdk_version in README.md.
+onnxruntime>=1.19.0,<2.0.0
+opencv-python-headless>=4.10.0
+numpy>=1.26.0,<2.3.0
+pillow>=10.4.0
+huggingface-hub>=0.25.0
+pydantic>=2.9.0

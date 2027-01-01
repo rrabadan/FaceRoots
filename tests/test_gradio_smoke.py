@@ -843,3 +843,28 @@ def test_space_id_and_env_allowed_models_behavior(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("FACEROOTS_ALLOWED_MODELS", "unknown_model")
     with pytest.raises(KeyError, match="Unknown model_id"):
         resolve_allowed_model_ids()
+
+
+def test_hf_space_entrypoint_requirements_and_frontmatter() -> None:
+    import app.hf_space as hf_space
+
+    assert hf_space.SPACE_ALLOWED_MODELS == ("auraface_v1",)
+
+    repo_root = Path(__file__).resolve().parent.parent
+    reqs_path = repo_root / "requirements.txt"
+    assert reqs_path.is_file()
+    reqs_text = reqs_path.read_text(encoding="utf-8").lower()
+    for line in reqs_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        pkg = stripped.split(">=")[0].split("==")[0].split("<")[0].strip()
+        assert pkg not in {"torch", "torchvision", "torchaudio", "insightface"}
+
+    readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+    assert readme_text.startswith("---\n")
+    frontmatter = readme_text.split("---\n", 2)[1]
+    assert "sdk: gradio" in frontmatter
+    assert "sdk_version: 6.34.0" in frontmatter
+    assert "app_file: app/hf_space.py" in frontmatter
+    assert (repo_root / "app" / "hf_space.py").is_file()
