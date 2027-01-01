@@ -1,4 +1,4 @@
-"""Ephemeral in-memory orchestrator comparing children against reference relatives."""
+"""Ephemeral in-memory orchestrator comparing subjects against reference relatives."""
 
 from __future__ import annotations
 
@@ -134,42 +134,42 @@ class FamilySimilarityPipeline:
 
     def compare(
         self,
-        child: PersonInput,
+        subject: PersonInput,
         relatives: Sequence[PersonInput],
     ) -> ComparisonResult:
-        """Compare one child against one or more relatives."""
+        """Compare one subject against one or more relatives."""
         if not relatives:
             raise ValueError("At least one relative is required for comparison")
 
-        child_emb = self.embed_person(child)
+        subject_emb = self.embed_person(subject)
         relative_embs, rel_skipped = self._embed_people_resilient(relatives)
-        result = score_relatives(child_emb, relative_embs, self.calibration)
+        result = score_relatives(subject_emb, relative_embs, self.calibration)
         if rel_skipped:
             result = replace(result, warnings=(*result.warnings, *rel_skipped))
         return result
 
     def compare_many(
         self,
-        children: Sequence[PersonInput],
+        subjects: Sequence[PersonInput],
         relatives: Sequence[PersonInput],
     ) -> list[ComparisonResult]:
-        """Embed relatives once and compare multiple children against them."""
-        if not children:
-            raise ValueError("At least one child is required for comparison")
+        """Embed relatives once and compare multiple subjects against them."""
+        if not subjects:
+            raise ValueError("At least one subject is required for comparison")
         if not relatives:
             raise ValueError("At least one relative is required for comparison")
 
         relative_embs, rel_skipped = self._embed_people_resilient(relatives)
-        child_embs, child_skipped = self._embed_people_resilient(children)
+        subject_embs, subject_skipped = self._embed_people_resilient(subjects)
 
         results = [
-            score_relatives(child_emb, relative_embs, self.calibration)
-            for child_emb in child_embs
+            score_relatives(subject_emb, relative_embs, self.calibration)
+            for subject_emb in subject_embs
         ]
         if rel_skipped:
             results = [
                 replace(res, warnings=(*res.warnings, *rel_skipped)) for res in results
             ]
-        if child_skipped:
-            results[0] = replace(results[0], warnings=(*results[0].warnings, *child_skipped))
+        if subject_skipped:
+            results[0] = replace(results[0], warnings=(*results[0].warnings, *subject_skipped))
         return results

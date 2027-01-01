@@ -146,18 +146,18 @@ def relative_shares_pct(z_scores: Sequence[float], temperature: float) -> list[f
 
 
 def score_relatives(
-    child: PersonEmbedding,
+    subject: PersonEmbedding,
     relatives: Sequence[PersonEmbedding],
     profile: CalibrationProfile,
 ) -> ComparisonResult:
-    """Score a child embedding against one or more relative embeddings."""
+    """Score a subject embedding against one or more relative embeddings."""
     if not relatives:
         raise ValueError("At least one relative is required for comparison")
 
-    child_vecs = child.photo_embeddings if child.photo_embeddings else (child.embedding,)
+    subject_vecs = subject.photo_embeddings if subject.photo_embeddings else (subject.embedding,)
     raw_cosines = [
         mean_pairwise_cosine(
-            child_vecs,
+            subject_vecs,
             rel.photo_embeddings if rel.photo_embeddings else (rel.embedding,),
         )
         for rel in relatives
@@ -188,19 +188,19 @@ def score_relatives(
     )
     winner_label = None if (is_balanced or is_low_overall_match) else ranked[0].label
 
-    warnings: list[str] = list(child.warnings)
+    warnings: list[str] = list(subject.warnings)
     for rel in relatives:
         warnings.extend(rel.warnings)
 
     return ComparisonResult(
         model_id=profile.model_id,
-        child_id=child.person_id,
-        child_label=child.label,
+        subject_id=subject.person_id,
+        subject_label=subject.label,
         scores=scores,
         winner_label=winner_label,
         is_balanced=is_balanced,
         is_low_overall_match=is_low_overall_match,
         warnings=tuple(warnings),
-        child_embedding=child,
+        subject_embedding=subject,
         relative_embeddings=tuple(relatives),
     )

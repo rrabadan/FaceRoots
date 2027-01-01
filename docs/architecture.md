@@ -2,7 +2,7 @@
 
 ## Overview
 
-**FaceRoots** is an ephemeral, server-side computer vision tool that compares 1–5 face photos per relative (default 2 parents, extensible to $N$ relatives) against 1+ children and outputs:
+**FaceRoots** is an ephemeral, server-side computer vision tool that compares 1+ people (subjects) against 2+ relatives (parents, grandparents, siblings, aunts/uncles; extensible to $N$ relatives) using 1–5 face photos per person and outputs:
 
 1. **Calibrated per-relative likeness scores (0–100%)** anchored against an empirical unrelated-face baseline $(\mu_{\text{unrel}}, \sigma_{\text{unrel}})$ computed on LFW.
 2. **Relative percentage split** across the selected relatives via temperature-scaled softmax over $z$-scores, paired with explicit **"Balanced / Too close to call"** and **"Low overall resemblance"** badges.
@@ -91,13 +91,13 @@ uv run pytest -m integration
 ### Expected Sanity Invariants
 
 - **RGB/BGR sanity check**: Same-person LFW pairs achieve mean cosine `> 0.50` while unrelated LFW pairs sit near `0.00 ± 0.10`.
-- **Math invariants**: Relative shares sum to `100.0% ± 1e-6`, calibrated likeness is strictly monotonic in $z$-score and bounded in $(0, 100)$, identical parent embeddings set `is_balanced == True`, and near-baseline similarities set `is_low_overall_match == True`.
+- **Math invariants**: Relative shares sum to `100.0% ± 1e-6`, calibrated likeness is strictly monotonic in $z$-score and bounded in $(0, 100)$, identical relative embeddings set `is_balanced == True`, and near-baseline similarities set `is_low_overall_match == True`.
 - **Privacy invariant**: `FamilySimilarityPipeline.compare(...)` and `compare_many(...)` write zero image files to disk.
 
 ### Manual Smoke Check
 
 1. Launch `uv run python app/gradio_app.py`.
-2. Upload 1–3 photos for Parent A, Parent B, and Child; confirm aligned `112×112` face crop previews, calibrated 0–100% scores, relative split, and switching between `auraface_v1` and `buffalo_l`.
+2. Upload 1–3 photos for **Person to Compare** and 2+ **Relatives** (e.g., parents, grandparents, siblings, aunts/uncles); confirm aligned `112×112` face crop previews, calibrated 0–100% scores, relative split, and switching between `auraface_v1` and `buffalo_l`.
 3. Verify non-face photos surface clean warnings without tracebacks and multi-face photos warn `multiple_faces` while previewing the largest selected face.
 
 ## Planned Next Steps

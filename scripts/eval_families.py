@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from face_roots.scoring.metrics import cosine_similarity, l2_normalize
 from face_roots.types import ComparisonResult, FaceDetector, FaceEmbedder, PersonInput
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+DEFAULT_SUBJECT_PREFIXES: tuple[str, ...] = ("subject", "child")
 
 KINFACEW_RELATIONS: tuple[tuple[str, str, str], ...] = (
     ("F-D", "fd_pairs.mat", "father-dau"),
@@ -72,23 +74,48 @@ def _list_image_files(folder: Path) -> list[Path]:
     )
 
 
+def parse_subject_prefixes(raw: Sequence[str] | None) -> tuple[str, ...]:
+    """Parse repeatable or comma-separated --subject-prefix values."""
+    if raw is None:
+        return DEFAULT_SUBJECT_PREFIXES
+
+    prefixes: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        for part in item.split(","):
+            cleaned = part.strip().lower()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                prefixes.append(cleaned)
+
+    if not prefixes:
+        raise ValueError("At least one non-empty --subject-prefix is required")
+    return tuple(prefixes)
+
+
 def discover_families(
     families_dir: Path,
+    subject_prefixes: Sequence[str] = DEFAULT_SUBJECT_PREFIXES,
 ) -> list[tuple[str, list[PersonInput], list[PersonInput]]]:
-    """Discover (<family_name>, children, relatives) tuples under families_dir.
+    """Discover (<family_name>, subjects, relatives) tuples under families_dir.
 
     Layout: <families_dir>/<family>/<person>/*.{jpg,jpeg,png,webp}
-    Subdirectories whose lowercase name starts with 'child' are treated as children;
-    all other subdirectories are treated as relatives.
+    Subdirectories whose lowercase name starts with any prefix in ``subject_prefixes``
+    (default: ``'subject'`` or ``'child'``) are treated as subjects; all other
+    subdirectories are treated as relatives.
     """
     if not families_dir.is_dir():
         raise FileNotFoundError(
             f"families_dir does not exist or is not a directory: {families_dir}"
         )
 
+    prefixes = tuple(p.strip().lower() for p in subject_prefixes if p.strip())
+    if not prefixes:
+        raise ValueError("At least one non-empty subject prefix is required")
+
     families: list[tuple[str, list[PersonInput], list[PersonInput]]] = []
     for family_path in sorted(p for p in families_dir.iterdir() if p.is_dir()):
-        children: list[PersonInput] = []
+        subjects: list[PersonInput] = []
         relatives: list[PersonInput] = []
 
         for person_path in sorted(p for p in family_path.iterdir() if p.is_dir()):
@@ -113,12 +140,12 @@ def discover_families(
                 label=person_name,
                 images_rgb=images_rgb,
             )
-            if person_name.lower().startswith("child"):
-                children.append(person)
+            if person_name.lower().startswith(prefixes):
+                subjects.append(person)
             else:
                 relatives.append(person)
 
-        families.append((family_path.name, children, relatives))
+        families.append((family_path.name, subjects, relatives))
 
     return families
 
@@ -126,18 +153,21 @@ def discover_families(
 def evaluate_families(
     families_dir: Path,
     pipeline: FamilySimilarityPipeline,
+    subject_prefixes: Sequence[str] = DEFAULT_SUBJECT_PREFIXES,
 ) -> list[FamilyEvalSummary]:
     """Run FamilySimilarityPipeline.compare_many on each valid local family folder."""
     summaries: list[FamilyEvalSummary] = []
-    for family_name, children, relatives in discover_families(families_dir):
-        if not children or not relatives:
+    for family_name, subjects, relatives in discover_families(
+        families_dir, subject_prefixes=subject_prefixes
+    ):
+        if not subjects or not relatives:
             print(
-                f"[skip] {family_name}: found {len(children)} child(ren) and "
+                f"[skip] {family_name}: found {len(subjects)} subject(s) and "
                 f"{len(relatives)} relative(s) (need >=1 of each)"
             )
             continue
         try:
-            results = pipeline.compare_many(children, relatives)
+            results = pipeline.compare_many(subjects, relatives)
         except ValueError as exc:
             print(f"[skip] {family_name}: {exc}")
             continue
@@ -160,7 +190,7 @@ def format_family_summaries(summaries: list[FamilyEvalSummary]) -> str:
                 verdict = "Balanced / Too close to call"
             else:
                 verdict = f"Closest: {res.winner_label}"
-            lines.append(f"  Child: {res.child_label} -> {verdict}")
+            lines.append(f"  Subject: {res.subject_label} -> {verdict}")
             for score in res.scores:
                 lines.append(
                     f"    - {score.label}: cos={score.raw_cosine:.4f}, "
@@ -348,6 +378,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional local folder of family subdirectories.",
     )
     parser.add_argument(
+        "--subject-prefix",
+        action="append",
+        default=None,
+        help=(
+            "Case-insensitive subfolder prefix(es) identifying subjects in --families-dir "
+            "(matches any folder name starting with a prefix; repeatable or comma-separated; "
+            "defaults to 'subject,child')."
+        ),
+    )
+    parser.add_argument(
         "--kinfacew-dir",
         type=Path,
         default=None,
@@ -369,18 +409,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.families_dir is None and args.kinfacew_dir is None:
         print(
             "Nothing to evaluate: pass --families-dir and/or --kinfacew-dir.\n\n"
             "Local families layout:\n"
             "  <families_dir>/<family>/<person>/*.{jpg,jpeg,png,webp}\n"
-            "  (subfolders starting with 'child' are children; others are relatives)\n\n"
+            "  (subfolders starting with 'subject' or 'child' by default are subjects;\n"
+            "   override with --subject-prefix; all others are relatives)\n\n"
             "KinFaceW-II layout:\n"
             "  <kinfacew_dir>/meta_data/{fd,fs,md,ms}_pairs.mat\n"
             "  <kinfacew_dir>/images/{father-dau,father-son,mother-dau,mother-son}/\n"
         )
         return
+
+    try:
+        subject_prefixes = parse_subject_prefixes(args.subject_prefix)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     detector = create_detector(args.model, cache_dir=args.cache_dir)
     embedder = create_embedder(args.model, cache_dir=args.cache_dir)
@@ -396,7 +443,11 @@ def main(argv: list[str] | None = None) -> None:
             embedder=embedder,
             calibration=profile,
         )
-        summaries = evaluate_families(args.families_dir, pipeline)
+        summaries = evaluate_families(
+            args.families_dir,
+            pipeline,
+            subject_prefixes=subject_prefixes,
+        )
         print(format_family_summaries(summaries))
 
     if args.kinfacew_dir is not None:
