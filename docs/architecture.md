@@ -6,7 +6,7 @@
 
 1. **Calibrated per-relative likeness scores (0–100%)** anchored against an empirical unrelated-face baseline $(\mu_{\text{unrel}}, \sigma_{\text{unrel}})$ computed on LFW.
 2. **Relative percentage split** across the selected relatives via temperature-scaled softmax over $z$-scores, paired with explicit **"Balanced / Too close to call"** and **"Low overall resemblance"** badges.
-3. **Ephemeral in-memory privacy**: uploaded images are decoded in RAM, embedded via pure CPU `onnxruntime`, and discarded immediately (zero image persistence on disk).
+3. **Ephemeral privacy**: the core pipeline processes images strictly in RAM via pure CPU `onnxruntime` and discards arrays immediately. The Gradio web UI routes temporary uploads to RAM-backed storage (`/dev/shm` when available), deletes uploaded files after each run (with a 60s `delete_cache` backstop), and renders aligned crops inline as base64 PNGs. When hosted remotely, photos are processed ephemerally on the server CPU.
 
 ```mermaid
 flowchart LR

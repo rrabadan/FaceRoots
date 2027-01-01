@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import atexit
+import base64
 import html
 import io
+import logging
+import os
+import shutil
+import signal
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -27,6 +34,131 @@ from face_roots.types import (
     PersonEmbedding,
     PersonInput,
 )
+
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_PIXELS = 25_000_000
+MAX_TOTAL_PIXELS_PER_RUN = 100_000_000
+
+logger = logging.getLogger(__name__)
+
+_MANAGED_TEMP_DIR: Path | None = None
+_MANAGED_TEMP_LOCK = threading.Lock()
+_GRADIO_DELETE_CACHE: tuple[int, int] = (60, 60)
+
+
+def _cleanup_managed_temp_dir() -> None:
+    """Remove the process-scoped Gradio RAM-backed temp directory on exit."""
+    global _MANAGED_TEMP_DIR
+    with _MANAGED_TEMP_LOCK:
+        target = _MANAGED_TEMP_DIR
+        _MANAGED_TEMP_DIR = None
+    if target is not None:
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def configure_gradio_temp_dir() -> Path | None:
+    """Point GRADIO_TEMP_DIR at RAM-backed storage (/dev/shm) when available.
+
+    Respects an explicit pre-set GRADIO_TEMP_DIR environment variable (the
+    operator then owns its storage backing and permissions).
+    """
+    global _MANAGED_TEMP_DIR
+    existing_env = os.environ.get("GRADIO_TEMP_DIR")
+    if existing_env:
+        return Path(existing_env)
+
+    shm = Path("/dev/shm")
+    if shm.is_dir() and os.access(shm, os.W_OK | os.X_OK):
+        with _MANAGED_TEMP_LOCK:
+            if _MANAGED_TEMP_DIR is None or not _MANAGED_TEMP_DIR.exists():
+                _MANAGED_TEMP_DIR = Path(
+                    tempfile.mkdtemp(prefix="faceroots-gradio-", dir=str(shm))
+                )
+                os.chmod(_MANAGED_TEMP_DIR, 0o700)
+                atexit.register(_cleanup_managed_temp_dir)
+            os.environ["GRADIO_TEMP_DIR"] = str(_MANAGED_TEMP_DIR)
+            return _MANAGED_TEMP_DIR
+    return None
+
+
+def _resolve_gradio_cache_dir(demo: Any) -> Path | None:
+    """Resolve Gradio's active upload cache dir with env/managed-dir fallbacks."""
+    raw_cache = getattr(demo, "GRADIO_CACHE", None)
+    if raw_cache:
+        return Path(raw_cache)
+    env_dir = os.environ.get("GRADIO_TEMP_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if _MANAGED_TEMP_DIR is not None:
+        return _MANAGED_TEMP_DIR
+    logger.warning(
+        "Could not resolve Gradio temp cache directory; uploaded files may wait for "
+        "delete_cache cleanup."
+    )
+    return None
+
+
+def _extract_upload_paths(items: Sequence[Any]) -> list[Path]:
+    """Extract filesystem Path objects from Gradio file upload entries."""
+    paths: list[Path] = []
+    for entry in items:
+        if not entry:
+            continue
+        seq = entry if isinstance(entry, (list, tuple)) else [entry]
+        for item in seq:
+            raw: str | Path | None = None
+            if isinstance(item, (str, Path)):
+                raw = item
+            elif isinstance(item, dict):
+                raw = item.get("path") or item.get("name")
+            elif hasattr(item, "name") and isinstance(getattr(item, "name", None), (str, Path)):
+                raw = item.name
+            if raw is not None:
+                paths.append(Path(raw))
+    return paths
+
+
+def _cleanup_gradio_uploads(
+    paths: Sequence[Any],
+    cache_dir: Path | None,
+    upload_file_set: set[str] | None = None,
+) -> None:
+    """Delete ephemeral uploaded files strictly inside Gradio's cache directory."""
+    extracted = _extract_upload_paths(paths)
+    if cache_dir is None:
+        if extracted:
+            logger.warning(
+                "Skipping immediate upload cleanup for %d file(s): cache directory unknown.",
+                len(extracted),
+            )
+        return
+    try:
+        cache_root = cache_dir.resolve()
+    except OSError as exc:
+        logger.warning("Could not resolve Gradio cache directory for cleanup: %s", exc)
+        return
+
+    for path in extracted:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(cache_root) or resolved == cache_root:
+            continue
+        try:
+            resolved.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Failed to delete ephemeral upload '%s': %s", resolved.name, exc)
+        if upload_file_set is not None:
+            upload_file_set.discard(str(path))
+            upload_file_set.discard(str(resolved))
+        parent = resolved.parent
+        while parent != cache_root and parent.is_relative_to(cache_root):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
 
 MAX_RELATIVES = 6
 MAX_CHILDREN = 4
@@ -190,9 +322,29 @@ def _image_to_rgb_array(image: Image.Image) -> np.ndarray:
     return np.ascontiguousarray(arr)
 
 
-def decode_image_to_rgb(item: Any) -> np.ndarray:
+def _format_size_mb(num_bytes: int) -> str:
+    return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+
+def _check_pixel_limit(width: int, height: int, max_pixels: int) -> None:
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid image dimensions: {width}x{height}.")
+    if width * height > max_pixels:
+        raise ValueError(
+            f"Image dimensions ({width}x{height} = {width * height:,} px) exceed the "
+            f"{max_pixels:,} pixel limit."
+        )
+
+
+def decode_image_to_rgb(
+    item: Any,
+    *,
+    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+) -> np.ndarray:
     """Decode an uploaded photo into an in-memory ``(H, W, 3)`` uint8 RGB NumPy array.
 
+    Enforces ``max_bytes`` and ``max_pixels`` limits before full decoding.
     Supports raw ``bytes``/``bytearray``/``memoryview``, file paths (read into RAM
     immediately), file-like objects, Gradio file dicts, PIL images, and NumPy arrays.
     Never writes image data to disk.
@@ -203,6 +355,7 @@ def decode_image_to_rgb(item: Any) -> np.ndarray:
             arr = np.stack([arr, arr, arr], axis=-1)
         if arr.ndim != 3 or arr.shape[2] not in (3, 4):
             raise ValueError(f"Unsupported image array shape: {arr.shape}")
+        _check_pixel_limit(int(arr.shape[1]), int(arr.shape[0]), max_pixels)
         if arr.shape[2] == 4:
             arr = arr[:, :, :3]
         if arr.dtype != np.uint8:
@@ -210,28 +363,50 @@ def decode_image_to_rgb(item: Any) -> np.ndarray:
         return np.ascontiguousarray(arr)
 
     if isinstance(item, Image.Image):
+        _check_pixel_limit(item.width, item.height, max_pixels)
         return _image_to_rgb_array(item)
 
     if isinstance(item, dict):
         if "bytes" in item and item["bytes"] is not None:
-            return decode_image_to_rgb(item["bytes"])
+            return decode_image_to_rgb(
+                item["bytes"], max_bytes=max_bytes, max_pixels=max_pixels
+            )
         if "path" in item and item["path"] is not None:
-            return decode_image_to_rgb(item["path"])
+            return decode_image_to_rgb(
+                item["path"], max_bytes=max_bytes, max_pixels=max_pixels
+            )
         if "name" in item and item["name"] is not None:
-            return decode_image_to_rgb(item["name"])
+            return decode_image_to_rgb(
+                item["name"], max_bytes=max_bytes, max_pixels=max_pixels
+            )
         raise ValueError("Unsupported file dictionary payload (missing bytes/path).")
 
     raw_bytes: bytes | None = None
     if isinstance(item, (bytes, bytearray, memoryview)):
+        if len(item) > max_bytes:
+            raise ValueError(
+                f"Image file size ({_format_size_mb(len(item))}) exceeds the "
+                f"{_format_size_mb(max_bytes)} limit."
+            )
         raw_bytes = bytes(item)
     elif isinstance(item, (str, Path)):
         path = Path(item)
         if not path.is_file():
             raise ValueError(f"Image file not found: {path.name}")
+        file_size = path.stat().st_size
+        if file_size > max_bytes:
+            raise ValueError(
+                f"Image file size ({_format_size_mb(file_size)}) exceeds the "
+                f"{_format_size_mb(max_bytes)} limit."
+            )
         raw_bytes = path.read_bytes()
     elif hasattr(item, "read"):
-        data = item.read()
+        data = item.read(max_bytes + 1)
         if isinstance(data, (bytes, bytearray, memoryview)):
+            if len(data) > max_bytes:
+                raise ValueError(
+                    f"Image file size exceeds the {_format_size_mb(max_bytes)} limit."
+                )
             raw_bytes = bytes(data)
         else:
             raise ValueError("File-like upload did not return binary image bytes.")
@@ -239,6 +414,12 @@ def decode_image_to_rgb(item: Any) -> np.ndarray:
         path = Path(item.name)
         if not path.is_file():
             raise ValueError(f"Image file not found: {path.name}")
+        file_size = path.stat().st_size
+        if file_size > max_bytes:
+            raise ValueError(
+                f"Image file size ({_format_size_mb(file_size)}) exceeds the "
+                f"{_format_size_mb(max_bytes)} limit."
+            )
         raw_bytes = path.read_bytes()
     else:
         raise ValueError(f"Unsupported upload type: {type(item).__name__}")
@@ -248,9 +429,17 @@ def decode_image_to_rgb(item: Any) -> np.ndarray:
 
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
+            width, height = img.size
+            _check_pixel_limit(width, height, max_pixels)
             img.load()
             return _image_to_rgb_array(img)
-    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+    except (
+        Image.DecompressionBombError,
+        UnidentifiedImageError,
+        OSError,
+        SyntaxError,
+        ValueError,
+    ) as exc:
         raise ValueError(f"Could not decode image: {exc}") from exc
 
 
@@ -271,14 +460,16 @@ def _build_person_inputs(
     entries: Sequence[tuple[str, Sequence[Any] | None]],
     role_prefix: str,
     default_names: Sequence[str],
-) -> tuple[list[PersonInput], list[str], list[str]]:
+    pixel_budget: list[int] | None = None,
+) -> tuple[list[PersonInput], list[str], list[str], dict[str, int]]:
     """Decode uploaded image lists into ``PersonInput`` objects.
 
-    Returns ``(persons, skipped_notes, errors)``.
+    Returns ``(persons, skipped_notes, errors, input_counts)``.
     """
     persons: list[PersonInput] = []
     skipped_notes: list[str] = []
     errors: list[str] = []
+    input_counts: dict[str, int] = {}
 
     for idx, (raw_label, files) in enumerate(entries, start=1):
         fallback = (
@@ -292,23 +483,41 @@ def _build_person_inputs(
             skipped_notes.append(f"{label}: no photos uploaded (skipped).")
             continue
 
+        total_input = len(file_list)
+        if total_input > MAX_PHOTOS_PER_PERSON:
+            skipped_notes.append(
+                f"{label}: using first {MAX_PHOTOS_PER_PERSON} of {total_input} photos"
+            )
+        considered_files = file_list[:MAX_PHOTOS_PER_PERSON]
         images_rgb: list[np.ndarray] = []
-        person_failed = False
-        for photo_idx, item in enumerate(file_list, start=1):
+        for photo_idx, item in enumerate(considered_files, start=1):
+            remaining = pixel_budget[0] if pixel_budget is not None else MAX_TOTAL_PIXELS_PER_RUN
+            if pixel_budget is not None and remaining <= 0:
+                errors.append(
+                    f"{label} photo #{photo_idx}: unreadable image "
+                    "(total image pixel budget exceeded)."
+                )
+                continue
             try:
-                images_rgb.append(decode_image_to_rgb(item))
+                decoded = decode_image_to_rgb(
+                    item,
+                    max_pixels=min(MAX_IMAGE_PIXELS, remaining),
+                )
             except Exception as exc:
                 errors.append(f"{label} photo #{photo_idx}: unreadable image ({exc}).")
-                person_failed = True
-                break
+                continue
+            if pixel_budget is not None:
+                pixel_budget[0] -= int(decoded.shape[0] * decoded.shape[1])
+            images_rgb.append(decoded)
 
-        if person_failed or not images_rgb:
+        if not images_rgb:
             continue
 
         person_id = _slugify_id(role_prefix, idx, label)
+        input_counts[person_id] = total_input
         persons.append(PersonInput(person_id=person_id, label=label, images_rgb=images_rgb))
 
-    return persons, skipped_notes, errors
+    return persons, skipped_notes, errors, input_counts
 
 
 def _format_warnings_html(warnings: Sequence[str]) -> str:
@@ -481,6 +690,40 @@ def _collect_gallery_items(results: Sequence[ComparisonResult]) -> list[tuple[np
     return gallery
 
 
+def _render_crops_html(gallery_items: Sequence[tuple[np.ndarray, str]]) -> str:
+    """Render aligned 112x112 RGB face crops inline as base64 data URIs (zero disk writes)."""
+    if not gallery_items:
+        return ""
+
+    tiles: list[str] = []
+    for crop, caption in gallery_items:
+        arr = np.ascontiguousarray(crop, dtype=np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        safe_caption = html.escape(caption)
+        tiles.append(
+            '<figure style="margin:0;text-align:center;width:128px;">'
+            f'<img src="data:image/png;base64,{b64}" width="112" height="112" '
+            f'alt="{safe_caption}" '
+            'style="width:112px;height:112px;object-fit:contain;border-radius:8px;'
+            'border:1px solid #e5e7eb;background:#f9fafb;display:block;margin:0 auto;" />'
+            f'<figcaption style="font-size:0.78rem;color:#374151;margin-top:4px;'
+            f'overflow-wrap:anywhere;">{safe_caption}</figcaption>'
+            "</figure>"
+        )
+
+    return (
+        '<div style="margin:10px 0;">'
+        '<div style="font-size:0.85rem;font-weight:600;color:#374151;margin-bottom:8px;">'
+        "Aligned Face Crops (112×112 RGB)</div>"
+        '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;">'
+        f"{''.join(tiles)}"
+        "</div>"
+        "</div>"
+    )
+
+
 def _dedupe_warnings(
     results: Sequence[ComparisonResult],
     extra_notes: Sequence[str] = (),
@@ -503,6 +746,7 @@ def _dedupe_warnings(
 def _format_debug_markdown(
     results: Sequence[ComparisonResult],
     profile: CalibrationProfile,
+    input_counts: dict[str, int] | None = None,
 ) -> str:
     """Format raw cosine similarity, z-score, photo counts, and CalibrationProfile stats."""
     lines: list[str] = [
@@ -561,8 +805,13 @@ def _format_debug_markdown(
                 seen_people.append(("Relative", rel_emb))
 
     for role, emb in seen_people:
+        shown_input = (
+            input_counts.get(emb.person_id, emb.num_photos_input)
+            if input_counts is not None
+            else emb.num_photos_input
+        )
         lines.append(
-            f"| {emb.label} | {role} | {emb.num_photos_used} | {emb.num_photos_input} |"
+            f"| {emb.label} | {role} | {emb.num_photos_used} | {shown_input} |"
         )
 
     return "\n".join(lines)
@@ -584,29 +833,44 @@ def run_comparison(
         msg = f"Unknown model '{model_id}'. Choose one of: {', '.join(sorted(MODEL_SPECS))}."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
-    relatives, rel_skipped, rel_errors = _build_person_inputs(
-        relatives_input, role_prefix="relative", default_names=DEFAULT_RELATIVE_NAMES
+    pixel_budget = [MAX_TOTAL_PIXELS_PER_RUN]
+    relatives, rel_skipped, rel_errors, rel_counts = _build_person_inputs(
+        relatives_input,
+        role_prefix="relative",
+        default_names=DEFAULT_RELATIVE_NAMES,
+        pixel_budget=pixel_budget,
     )
-    children, child_skipped, child_errors = _build_person_inputs(
-        children_input, role_prefix="child", default_names=DEFAULT_CHILD_NAMES
+    children, child_skipped, child_errors, child_counts = _build_person_inputs(
+        children_input,
+        role_prefix="child",
+        default_names=DEFAULT_CHILD_NAMES,
+        pixel_budget=pixel_budget,
     )
 
     decode_errors = [*rel_errors, *child_errors]
-    if decode_errors:
-        msg = " ".join(decode_errors)
-        return (
-            f"**Error:** {len(decode_errors)} unreadable image(s).",
-            _format_error_html(msg),
-            _format_warnings_html(decode_errors),
-            [],
-            "",
-        )
-
     if not relatives:
+        if decode_errors:
+            msg = " ".join(decode_errors)
+            return (
+                f"**Error:** {len(decode_errors)} unreadable image(s).",
+                _format_error_html(msg),
+                _format_warnings_html(decode_errors),
+                [],
+                "",
+            )
         msg = "Please upload at least 1 photo for at least 1 relative (e.g., Parent A)."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
     if not children:
+        if decode_errors:
+            msg = " ".join(decode_errors)
+            return (
+                f"**Error:** {len(decode_errors)} unreadable image(s).",
+                _format_error_html(msg),
+                _format_warnings_html(decode_errors),
+                [],
+                "",
+            )
         msg = "Please upload at least 1 photo for at least 1 child."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
@@ -647,17 +911,40 @@ def run_comparison(
         msg = f"Unexpected inference error: {exc}"
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
-    active_notes = [n for n in (*rel_skipped, *child_skipped) if "no photos uploaded" not in n]
+    if not results:
+        msg = "No comparison results were produced."
+        return (
+            f"**Error:** {msg}",
+            _format_error_html(msg),
+            _format_warnings_html(decode_errors),
+            [],
+            "",
+        )
+
+    active_notes = [
+        *decode_errors,
+        *(n for n in (*rel_skipped, *child_skipped) if "no photos uploaded" not in n),
+    ]
+    if pipeline.calibration.num_pairs == 0:
+        active_notes.append(
+            f"Using fallback default calibration for '{model_id}' (num_pairs=0); "
+            "calibrated likeness percentages may be inaccurate."
+        )
     warnings = _dedupe_warnings(results, extra_notes=active_notes)
     results_html = _render_results_html(results)
     warnings_html = _format_warnings_html(warnings)
     gallery_items = _collect_gallery_items(results)
-    debug_md = _format_debug_markdown(results, pipeline.calibration)
+    debug_md = _format_debug_markdown(
+        results,
+        pipeline.calibration,
+        input_counts={**rel_counts, **child_counts},
+    )
 
     spec = MODEL_SPECS[model_id]
+    num_relatives_used = len(results[0].relative_embeddings)
     status_md = (
-        f"Compared **{len(children)}** child(ren) against **{len(relatives)}** relative(s) "
-        f"using **{spec.display_name}** (in memory only — zero files saved)."
+        f"Compared **{len(results)}** child(ren) against **{num_relatives_used}** relative(s) "
+        f"using **{spec.display_name}** (ephemeral CPU inference; uploads deleted after scoring)."
     )
     return status_md, results_html, warnings_html, gallery_items, debug_md
 
@@ -669,21 +956,30 @@ def _update_slot_visibility(count: int, max_slots: int) -> list[dict[str, Any]]:
 
 
 def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
-    """Construct the Gradio PoC interface without loading model weights or touching disk."""
+    """Construct the Gradio PoC interface without loading model weights."""
+    configure_gradio_temp_dir()
     factory = (
         pipeline_factory if pipeline_factory is not None else create_default_pipeline_factory()
     )
 
-    with gr.Blocks(title="FaceRoots — Family Similarity PoC") as demo:
+    with gr.Blocks(
+        title="FaceRoots — Family Similarity PoC",
+        delete_cache=_GRADIO_DELETE_CACHE,
+    ) as demo:
+        demo.max_file_size = MAX_UPLOAD_BYTES
         gr.Markdown("# FaceRoots — Family Facial Similarity PoC")
         gr.HTML(
             '<div class="ff-banner ff-privacy-banner" '
             'style="background:#ecfdf5;border:1px solid #6ee7b7;color:#065f46;'
             'border-radius:10px;padding:12px 16px;margin:4px 0 10px 0;">'
-            "<strong>Ephemeral Privacy Guarantee:</strong> "
-            "Photos are decoded in RAM and never saved to disk. "
-            "Inference runs locally on CPU via pure ONNX and discards all image arrays immediately "
-            "after scoring."
+            "<strong>Ephemeral Privacy Design:</strong> "
+            "The web interface stores temporary uploads in RAM-backed storage "
+            "(<code>/dev/shm</code> when available) and deletes them immediately after each run "
+            "(with a ~1–2 min cleanup backstop for unsubmitted uploads). Inference runs on CPU "
+            "via pure ONNX, renders "
+            "aligned face crops inline without saving crop files, and discards image arrays "
+            "after scoring. When hosted remotely, photos are sent to that server for ephemeral "
+            "processing."
             "</div>"
         )
 
@@ -737,7 +1033,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                     file_box = gr.File(
                         file_count="multiple",
                         file_types=["image"],
-                        type="binary",
+                        type="filepath",
                         label=f"Photos (1–{MAX_PHOTOS_PER_PERSON}, extra ignored)",
                         scale=3,
                     )
@@ -770,7 +1066,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                     file_box = gr.File(
                         file_count="multiple",
                         file_types=["image"],
-                        type="binary",
+                        type="filepath",
                         label=f"Photos (1–{MAX_PHOTOS_PER_PERSON}, extra ignored)",
                         scale=3,
                     )
@@ -783,15 +1079,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
         status_md = gr.Markdown(value="Upload photos above and click **Compare Faces**.")
         warnings_html = gr.HTML(value="")
         results_html = gr.HTML(value="")
-        gallery = gr.Gallery(
-            label="Aligned Face Crops (112×112 RGB)",
-            columns=6,
-            height="auto",
-            object_fit="contain",
-            type="numpy",
-            allow_preview=True,
-            buttons=[],
-        )
+        crops_html = gr.HTML(value="", elem_id="aligned-crops")
 
         with gr.Accordion("Advanced / Debug", open=False):
             debug_md = gr.Markdown(
@@ -843,7 +1131,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             rel_visible: int,
             child_visible: int,
             *values: Any,
-        ) -> tuple[str, str, str, list[tuple[np.ndarray, str]], str]:
+        ) -> tuple[Any, ...]:
             idx = 0
             rel_names = values[idx : idx + MAX_RELATIVES]
             idx += MAX_RELATIVES
@@ -861,12 +1149,28 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                 (str(child_names[i]), child_files[i])
                 for i in range(max(MIN_CHILDREN_VISIBLE, min(MAX_CHILDREN, child_visible)))
             ]
-            return run_comparison(
-                model_id=model_id,
-                relatives_input=relatives_input,
-                children_input=children_input,
-                pipeline_factory=factory,
+            all_upload_items = (*rel_files, *child_files)
+            try:
+                status, results, warns, gallery_items, debug = run_comparison(
+                    model_id=model_id,
+                    relatives_input=relatives_input,
+                    children_input=children_input,
+                    pipeline_factory=factory,
+                )
+                crops = _render_crops_html(gallery_items)
+            finally:
+                cache_path = _resolve_gradio_cache_dir(demo)
+                upload_set = getattr(demo, "upload_file_set", None)
+                _cleanup_gradio_uploads(
+                    all_upload_items,
+                    cache_dir=cache_path,
+                    upload_file_set=upload_set,
+                )
+
+            cleared_files = tuple(
+                gr.update(value=None) for _ in range(MAX_RELATIVES + MAX_CHILDREN)
             )
+            return (status, results, warns, crops, debug, *cleared_files)
 
         compare_btn.click(
             fn=_handle_compare,
@@ -879,16 +1183,44 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                 *child_name_inputs,
                 *child_file_inputs,
             ],
-            outputs=[status_md, results_html, warnings_html, gallery, debug_md],
+            outputs=[
+                status_md,
+                results_html,
+                warnings_html,
+                crops_html,
+                debug_md,
+                *rel_file_inputs,
+                *child_file_inputs,
+            ],
         )
 
     return demo
 
 
 def main() -> None:
-    """Launch the local Gradio PoC server."""
+    """Launch the Gradio PoC server with RAM-backed temp storage and upload limits."""
+    configure_gradio_temp_dir()
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigterm: Any = None
+    if is_main_thread:
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _handle_sigterm(signum: int, _frame: Any) -> None:
+            _cleanup_managed_temp_dir()
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+
     demo = build_app()
-    demo.launch(css=APP_CSS)
+    try:
+        demo.launch(css=APP_CSS, max_file_size=MAX_UPLOAD_BYTES)
+    finally:
+        if is_main_thread:
+            signal.signal(
+                signal.SIGTERM,
+                prev_sigterm if prev_sigterm is not None else signal.SIG_DFL,
+            )
+        _cleanup_managed_temp_dir()
 
 
 if __name__ == "__main__":
