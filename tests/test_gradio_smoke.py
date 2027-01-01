@@ -569,3 +569,146 @@ def test_privacy_banner_wording_is_accurate() -> None:
     assert "never saved to disk" not in banner.lower()
     assert "/dev/shm" in banner
     assert "inline" in banner.lower()
+    assert "unsubmitted uploads" in banner.lower()
+
+
+def test_gradio_http_upload_routes_into_dev_shm_when_env_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shm = Path("/dev/shm")
+    if not shm.is_dir():
+        pytest.skip("/dev/shm unavailable")
+
+    from starlette.testclient import TestClient
+
+    monkeypatch.delenv("GRADIO_TEMP_DIR", raising=False)
+    mom = _basis_vec(0)
+    dad = _basis_vec(1)
+    kid = l2_normalize(0.9 * mom + 0.1 * dad)
+    demo = build_app(pipeline_factory=_make_factory({10: mom, 20: dad, 30: kid}))
+    cache_path = Path(demo.GRADIO_CACHE).resolve()
+    assert cache_path.is_relative_to(shm.resolve())
+
+    asgi_app = gr.routes.App.create_app(demo)
+    client = TestClient(asgi_app)
+    uploaded_paths: list[str] = []
+    for name, tag in (("mom.png", 10), ("dad.png", 20), ("kid.png", 30)):
+        resp = client.post(
+            "/gradio_api/upload",
+            files={"files": (name, _png_bytes(tag), "image/png")},
+        )
+        assert resp.status_code == 200, resp.text
+        uploaded_paths.extend(resp.json())
+
+    for p in uploaded_paths:
+        assert Path(p).resolve().is_relative_to(cache_path)
+
+    compare_dep = next(dep for dep in demo.fns.values() if dep.fn.__name__ == "_handle_compare")
+    rel_files = [[uploaded_paths[0]], [uploaded_paths[1]], None, None, None, None]
+    child_files = [[uploaded_paths[2]], None, None, None]
+    compare_dep.fn(
+        "auraface_v1",
+        2,
+        1,
+        "Mom",
+        "Dad",
+        "Grandparent",
+        "Aunt",
+        "Uncle",
+        "Relative 6",
+        *rel_files,
+        "Child 1",
+        "Child 2",
+        "Child 3",
+        "Child 4",
+        *child_files,
+    )
+    for p in uploaded_paths:
+        assert not Path(p).exists()
+
+
+def test_per_run_pixel_budget_and_relative_corrupt_and_empty_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.gradio_app as gradio_mod
+
+    # 1. Per-run pixel budget rejects images once remaining budget is exhausted.
+    monkeypatch.setattr(gradio_mod, "MAX_TOTAL_PIXELS_PER_RUN", 20_000)
+    factory = _make_factory({10: _basis_vec(0), 20: _basis_vec(1), 30: _basis_vec(0)})
+    img_10k = _png_bytes(10, width=100, height=100)  # 10,000 px each
+    _, results_html, warnings_html, _, _ = run_comparison(
+        model_id="auraface_v1",
+        relatives_input=[("Mom", [img_10k, img_10k, img_10k]), ("Dad", [img_10k])],
+        children_input=[("Child", [img_10k])],
+        pipeline_factory=factory,
+    )
+    assert "pixel" in warnings_html.lower()
+    assert "Unable to complete" in results_html
+
+    # 2. Relative A fully corrupt, Relative B valid -> compares against B with warning.
+    monkeypatch.setattr(gradio_mod, "MAX_TOTAL_PIXELS_PER_RUN", 100_000_000)
+    _, results_html2, warnings_html2, gallery2, _ = run_comparison(
+        model_id="auraface_v1",
+        relatives_input=[("Parent A", [b"corrupt"]), ("Parent B", [_png_bytes(20)])],
+        children_input=[("Child", [_png_bytes(30)])],
+        pipeline_factory=factory,
+    )
+    assert "Unable to complete" not in results_html2
+    assert "Parent B" in results_html2
+    assert "Parent A photo #1" in warnings_html2
+    assert len(gallery2) == 2
+
+    # 3. Empty results list returned by pipeline yields clean error instead of IndexError.
+    class _EmptyPipeline:
+        calibration = _make_profile()
+
+        def compare_many(self, children, relatives):
+            return []
+
+    status, err_html, _, gallery3, _ = run_comparison(
+        model_id="auraface_v1",
+        relatives_input=[("Parent A", [_png_bytes(10)])],
+        children_input=[("Child 1", [_png_bytes(30)]), ("Child 2", [_png_bytes(30)])],
+        pipeline_factory=lambda _mid: _EmptyPipeline(),  # type: ignore[arg-type,return-value]
+    )
+    assert "Error" in status
+    assert "No comparison results" in err_html
+    assert gallery3 == []
+
+
+def test_cleanup_cache_dir_fallback_and_unlink_warning_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    from types import SimpleNamespace
+
+    import app.gradio_app as gradio_mod
+
+    # Fallback to GRADIO_TEMP_DIR when GRADIO_CACHE is missing.
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(tmp_path))
+    assert gradio_mod._resolve_gradio_cache_dir(SimpleNamespace()) == tmp_path
+
+    # Warning logged when cache dir cannot be resolved and files were uploaded.
+    with caplog.at_level(logging.WARNING, logger=gradio_mod.__name__):
+        gradio_mod._cleanup_gradio_uploads([str(tmp_path / "orphan.png")], cache_dir=None)
+    assert any("cache directory unknown" in r.message for r in caplog.records)
+
+    # Warning logged (with filename) when unlink raises OSError.
+    target = tmp_path / "locked.png"
+    target.write_bytes(b"png")
+    orig_unlink = Path.unlink
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == target.resolve():
+            raise OSError("permission denied")
+        orig_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=gradio_mod.__name__):
+        gradio_mod._cleanup_gradio_uploads([str(target)], cache_dir=tmp_path)
+    assert any(
+        "locked.png" in r.message and "permission denied" in r.message for r in caplog.records
+    )

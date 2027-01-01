@@ -9,7 +9,7 @@ Ephemeral computer-vision Proof of Concept (PoC) that compares 1–5 face photos
 
 The core `FamilySimilarityPipeline` decodes and processes images **strictly in memory (RAM)** as `uint8` NumPy RGB arrays and never writes user photos or aligned crops to disk.
 
-In the **Gradio web UI**, temporary uploads are routed to RAM-backed storage (`/dev/shm` when available), deleted immediately after each comparison (with a 60-second `delete_cache` backstop), and aligned face crops are rendered inline as base64 PNG data URIs rather than saved to cache files. When hosted remotely, uploaded photos are sent to that server for ephemeral CPU processing.
+In the **Gradio web UI**, temporary uploads are routed to RAM-backed storage (`/dev/shm` when available), deleted immediately after each comparison (with a 60-second `delete_cache` backstop for unsubmitted uploads), and aligned face crops are rendered inline as base64 PNG data URIs rather than saved to cache files. If an operator explicitly sets `GRADIO_TEMP_DIR`, that directory is respected as-is and the operator owns its storage backing and permissions. When hosted remotely, uploaded photos are sent to that server for ephemeral CPU processing.
 
 ## Model Registry & Licensing
 

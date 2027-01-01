@@ -6,8 +6,10 @@ import atexit
 import base64
 import html
 import io
+import logging
 import os
 import shutil
+import signal
 import tempfile
 import threading
 from collections.abc import Callable, Sequence
@@ -35,6 +37,9 @@ from face_roots.types import (
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
+MAX_TOTAL_PIXELS_PER_RUN = 100_000_000
+
+logger = logging.getLogger(__name__)
 
 _MANAGED_TEMP_DIR: Path | None = None
 _MANAGED_TEMP_LOCK = threading.Lock()
@@ -54,8 +59,10 @@ def _cleanup_managed_temp_dir() -> None:
 def configure_gradio_temp_dir() -> Path | None:
     """Point GRADIO_TEMP_DIR at RAM-backed storage (/dev/shm) when available.
 
-    Respects an explicit pre-set GRADIO_TEMP_DIR environment variable.
+    Respects an explicit pre-set GRADIO_TEMP_DIR environment variable (the
+    operator then owns its storage backing and permissions).
     """
+    global _MANAGED_TEMP_DIR
     existing_env = os.environ.get("GRADIO_TEMP_DIR")
     if existing_env:
         return Path(existing_env)
@@ -63,7 +70,6 @@ def configure_gradio_temp_dir() -> Path | None:
     shm = Path("/dev/shm")
     if shm.is_dir() and os.access(shm, os.W_OK | os.X_OK):
         with _MANAGED_TEMP_LOCK:
-            global _MANAGED_TEMP_DIR
             if _MANAGED_TEMP_DIR is None or not _MANAGED_TEMP_DIR.exists():
                 _MANAGED_TEMP_DIR = Path(
                     tempfile.mkdtemp(prefix="faceroots-gradio-", dir=str(shm))
@@ -72,6 +78,23 @@ def configure_gradio_temp_dir() -> Path | None:
                 atexit.register(_cleanup_managed_temp_dir)
             os.environ["GRADIO_TEMP_DIR"] = str(_MANAGED_TEMP_DIR)
             return _MANAGED_TEMP_DIR
+    return None
+
+
+def _resolve_gradio_cache_dir(demo: Any) -> Path | None:
+    """Resolve Gradio's active upload cache dir with env/managed-dir fallbacks."""
+    raw_cache = getattr(demo, "GRADIO_CACHE", None)
+    if raw_cache:
+        return Path(raw_cache)
+    env_dir = os.environ.get("GRADIO_TEMP_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if _MANAGED_TEMP_DIR is not None:
+        return _MANAGED_TEMP_DIR
+    logger.warning(
+        "Could not resolve Gradio temp cache directory; uploaded files may wait for "
+        "delete_cache cleanup."
+    )
     return None
 
 
@@ -101,14 +124,21 @@ def _cleanup_gradio_uploads(
     upload_file_set: set[str] | None = None,
 ) -> None:
     """Delete ephemeral uploaded files strictly inside Gradio's cache directory."""
+    extracted = _extract_upload_paths(paths)
     if cache_dir is None:
+        if extracted:
+            logger.warning(
+                "Skipping immediate upload cleanup for %d file(s): cache directory unknown.",
+                len(extracted),
+            )
         return
     try:
         cache_root = cache_dir.resolve()
-    except OSError:
+    except OSError as exc:
+        logger.warning("Could not resolve Gradio cache directory for cleanup: %s", exc)
         return
 
-    for path in _extract_upload_paths(paths):
+    for path in extracted:
         try:
             resolved = path.resolve()
         except OSError:
@@ -117,8 +147,8 @@ def _cleanup_gradio_uploads(
             continue
         try:
             resolved.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.warning("Failed to delete ephemeral upload '%s': %s", resolved.name, exc)
         if upload_file_set is not None:
             upload_file_set.discard(str(path))
             upload_file_set.discard(str(resolved))
@@ -430,6 +460,7 @@ def _build_person_inputs(
     entries: Sequence[tuple[str, Sequence[Any] | None]],
     role_prefix: str,
     default_names: Sequence[str],
+    pixel_budget: list[int] | None = None,
 ) -> tuple[list[PersonInput], list[str], list[str], dict[str, int]]:
     """Decode uploaded image lists into ``PersonInput`` objects.
 
@@ -460,11 +491,24 @@ def _build_person_inputs(
         considered_files = file_list[:MAX_PHOTOS_PER_PERSON]
         images_rgb: list[np.ndarray] = []
         for photo_idx, item in enumerate(considered_files, start=1):
+            remaining = pixel_budget[0] if pixel_budget is not None else MAX_TOTAL_PIXELS_PER_RUN
+            if pixel_budget is not None and remaining <= 0:
+                errors.append(
+                    f"{label} photo #{photo_idx}: unreadable image "
+                    "(total image pixel budget exceeded)."
+                )
+                continue
             try:
-                images_rgb.append(decode_image_to_rgb(item))
+                decoded = decode_image_to_rgb(
+                    item,
+                    max_pixels=min(MAX_IMAGE_PIXELS, remaining),
+                )
             except Exception as exc:
                 errors.append(f"{label} photo #{photo_idx}: unreadable image ({exc}).")
                 continue
+            if pixel_budget is not None:
+                pixel_budget[0] -= int(decoded.shape[0] * decoded.shape[1])
+            images_rgb.append(decoded)
 
         if not images_rgb:
             continue
@@ -789,11 +833,18 @@ def run_comparison(
         msg = f"Unknown model '{model_id}'. Choose one of: {', '.join(sorted(MODEL_SPECS))}."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
+    pixel_budget = [MAX_TOTAL_PIXELS_PER_RUN]
     relatives, rel_skipped, rel_errors, rel_counts = _build_person_inputs(
-        relatives_input, role_prefix="relative", default_names=DEFAULT_RELATIVE_NAMES
+        relatives_input,
+        role_prefix="relative",
+        default_names=DEFAULT_RELATIVE_NAMES,
+        pixel_budget=pixel_budget,
     )
     children, child_skipped, child_errors, child_counts = _build_person_inputs(
-        children_input, role_prefix="child", default_names=DEFAULT_CHILD_NAMES
+        children_input,
+        role_prefix="child",
+        default_names=DEFAULT_CHILD_NAMES,
+        pixel_budget=pixel_budget,
     )
 
     decode_errors = [*rel_errors, *child_errors]
@@ -860,6 +911,16 @@ def run_comparison(
         msg = f"Unexpected inference error: {exc}"
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
+    if not results:
+        msg = "No comparison results were produced."
+        return (
+            f"**Error:** {msg}",
+            _format_error_html(msg),
+            _format_warnings_html(decode_errors),
+            [],
+            "",
+        )
+
     active_notes = [
         *decode_errors,
         *(n for n in (*rel_skipped, *child_skipped) if "no photos uploaded" not in n),
@@ -914,7 +975,8 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             "<strong>Ephemeral Privacy Design:</strong> "
             "The web interface stores temporary uploads in RAM-backed storage "
             "(<code>/dev/shm</code> when available) and deletes them immediately after each run "
-            "(with a 60s cache-cleanup backstop). Inference runs on CPU via pure ONNX, renders "
+            "(with a 60s cleanup backstop for unsubmitted uploads). Inference runs on CPU via pure "
+            "ONNX, renders "
             "aligned face crops inline without saving crop files, and discards image arrays "
             "after scoring. When hosted remotely, photos are sent to that server for ephemeral "
             "processing."
@@ -1097,8 +1159,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                 )
                 crops = _render_crops_html(gallery_items)
             finally:
-                raw_cache = getattr(demo, "GRADIO_CACHE", None)
-                cache_path = Path(raw_cache) if raw_cache else None
+                cache_path = _resolve_gradio_cache_dir(demo)
                 upload_set = getattr(demo, "upload_file_set", None)
                 _cleanup_gradio_uploads(
                     all_upload_items,
@@ -1139,10 +1200,23 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
 def main() -> None:
     """Launch the Gradio PoC server with RAM-backed temp storage and upload limits."""
     configure_gradio_temp_dir()
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigterm: Any = None
+    if is_main_thread:
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _handle_sigterm(signum: int, _frame: Any) -> None:
+            _cleanup_managed_temp_dir()
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+
     demo = build_app()
     try:
         demo.launch(css=APP_CSS, max_file_size=MAX_UPLOAD_BYTES)
     finally:
+        if is_main_thread:
+            signal.signal(signal.SIGTERM, prev_sigterm)
         _cleanup_managed_temp_dir()
 
 
