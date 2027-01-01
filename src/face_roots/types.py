@@ -36,7 +36,7 @@ class DetectedFace:
 
 @dataclass(frozen=True, slots=True)
 class PersonInput:
-    """In-memory RGB photos belonging to a single person (child or relative)."""
+    """In-memory RGB photos belonging to a single person (subject or relative)."""
 
     person_id: str
     label: str
@@ -75,7 +75,7 @@ class CalibrationProfile(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class RelativeScore:
-    """Calibrated similarity metrics between a child and one reference relative."""
+    """Calibrated similarity metrics between a subject and one reference relative."""
 
     relative_id: str
     label: str
@@ -87,17 +87,17 @@ class RelativeScore:
 
 @dataclass(frozen=True, slots=True)
 class ComparisonResult:
-    """Full comparison result for one child against one or more relatives."""
+    """Full comparison result for one subject against one or more relatives."""
 
     model_id: str
-    child_id: str
-    child_label: str
+    subject_id: str
+    subject_label: str
     scores: tuple[RelativeScore, ...]
     winner_label: str | None
     is_balanced: bool
     is_low_overall_match: bool
     warnings: tuple[str, ...]
-    child_embedding: PersonEmbedding
+    subject_embedding: PersonEmbedding
     relative_embeddings: tuple[PersonEmbedding, ...]
 
 

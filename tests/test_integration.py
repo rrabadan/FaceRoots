@@ -260,7 +260,7 @@ def test_end_to_end_pipeline_is_ephemeral_with_real_onnx(
 
     monkeypatch.chdir(tmp_path)
     result = pipeline.compare(
-        child=PersonInput("child_1", "Child 1", [selected_rgb[0]]),
+        subject=PersonInput("subject_1", "Subject 1", [selected_rgb[0]]),
         relatives=[
             PersonInput("rel_a", "Relative A", [selected_rgb[1]]),
             PersonInput("rel_b", "Relative B", [selected_rgb[2]]),
@@ -268,6 +268,8 @@ def test_end_to_end_pipeline_is_ephemeral_with_real_onnx(
     )
 
     assert result.model_id == model_id
+    assert result.subject_id == "subject_1"
+    assert result.subject_label == "Subject 1"
     assert len(result.scores) == 2
     assert sum(s.relative_share_pct for s in result.scores) == pytest.approx(100.0, abs=1e-6)
     assert all(0.0 < s.calibrated_likeness_pct < 100.0 for s in result.scores)

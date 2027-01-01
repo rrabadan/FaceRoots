@@ -13,8 +13,10 @@ from PIL import Image
 from app.gradio_app import (
     BADGE_BALANCED,
     BADGE_LOW_MATCH,
-    MAX_CHILDREN,
+    DEFAULT_RELATIVE_NAMES,
+    DEFAULT_SUBJECT_NAMES,
     MAX_RELATIVES,
+    MAX_SUBJECTS,
     build_app,
     configure_gradio_temp_dir,
     decode_image_to_rgb,
@@ -95,37 +97,55 @@ def test_build_app_succeeds_offline_without_invoking_factory() -> None:
     assert len(debug_accordions) == 1
     assert debug_accordions[0].open is False
 
+    # Generalized defaults and age/gender similarity note must be rendered.
+    assert DEFAULT_SUBJECT_NAMES[0] == "Person to Compare"
+    assert DEFAULT_RELATIVE_NAMES[:2] == ("Relative 1", "Relative 2")
+    textbox_values = {b.value for b in app.blocks.values() if isinstance(b, gr.Textbox)}
+    assert "Person to Compare" in textbox_values
+    assert "Relative 1" in textbox_values
+    assert "Relative 2" in textbox_values
+    button_values = {b.value for b in app.blocks.values() if isinstance(b, gr.Button)}
+    assert "+ Add Relative" in button_values
+    markdown_values = [
+        str(b.value) for b in app.blocks.values() if isinstance(b, gr.Markdown) and b.value
+    ]
+    assert any(
+        "Scores reflect visual similarity and can be influenced by age and gender similarity."
+        in text
+        for text in markdown_values
+    )
+
 
 def test_build_app_compare_handler_wiring() -> None:
     mom = _basis_vec(0)
     dad = _basis_vec(1)
-    kid = l2_normalize(0.9 * mom + 0.1 * dad)
-    factory = _make_factory({10: mom, 20: dad, 30: kid})
+    subject = l2_normalize(0.9 * mom + 0.1 * dad)
+    factory = _make_factory({10: mom, 20: dad, 30: subject})
     app = build_app(pipeline_factory=factory)
 
     compare_dep = next(
         dep for dep in app.fns.values() if dep.fn.__name__ == "_handle_compare"
     )
-    rel_names = ["Mom", "Dad", "Grandparent", "Aunt", "Uncle", "Relative 6"]
+    subject_names = ["Person to Compare", "Person 2", "Person 3", "Person 4"]
+    subject_files = [[_png_bytes(30)], None, None, None]
+    rel_names = ["Mom", "Dad", "Relative 3", "Relative 4", "Relative 5", "Relative 6"]
     rel_files = [[_png_bytes(10)], [_png_bytes(20)], None, None, None, None]
-    child_names = ["Child 1", "Child 2", "Child 3", "Child 4"]
-    child_files = [[_png_bytes(30)], None, None, None]
 
     status, results_html, warnings_html, crops_html, debug_md, *cleared_files = compare_dep.fn(
         "auraface_v1",
-        2,
         1,
+        2,
+        *subject_names,
+        *subject_files,
         *rel_names,
         *rel_files,
-        *child_names,
-        *child_files,
     )
     assert "AuraFace" in status
     assert "Closest match: Mom" in results_html
     assert warnings_html == ""
     assert crops_html.count("data:image/png;base64,") == 3
     assert "mu_unrel" in debug_md
-    assert len(cleared_files) == MAX_RELATIVES + MAX_CHILDREN
+    assert len(cleared_files) == MAX_SUBJECTS + MAX_RELATIVES
     assert all(update.get("value") is None for update in cleared_files)
 
 
@@ -166,7 +186,7 @@ def test_two_parents_one_child_clear_winner_and_gallery_crops() -> None:
     status, results_html, warnings_html, gallery, debug_md = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Mom", [_png_bytes(10)]), ("Dad", [_png_bytes(20)])],
-        children_input=[("Child 1", [_png_bytes(30)])],
+        subjects_input=[("Person to Compare", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
 
@@ -215,7 +235,7 @@ def test_three_relatives_two_children_compare_many_and_multi_photo_averaging() -
             ("Dad", [_png_bytes(20)]),
             ("Grandma", [_png_bytes(25)]),
         ],
-        children_input=[
+        subjects_input=[
             ("Alice", [_png_bytes(40)]),
             ("Bob", [_png_bytes(41)]),
         ],
@@ -226,13 +246,13 @@ def test_three_relatives_two_children_compare_many_and_multi_photo_averaging() -
     assert "Closest match: Mom" in results_html
     assert "Closest match: Grandma" in results_html
     assert warnings_html == ""
-    # 2 children (1 each) + Mom (5) + Dad (1) + Grandma (1) = 9 unique crops.
+    # 2 subjects (1 each) + Mom (5) + Dad (1) + Grandma (1) = 9 unique crops.
     assert len(gallery) == 9
     assert all(crop.shape == (112, 112, 3) for crop, _ in gallery)
     # Multi-photo averaging reflected in debug photo counts.
     assert "| Mom | Relative | 5 | 5 |" in debug_md
-    assert "| Alice | Child | 1 | 1 |" in debug_md
-    assert "| Bob | Child | 1 | 1 |" in debug_md
+    assert "| Alice | Subject | 1 | 1 |" in debug_md
+    assert "| Bob | Subject | 1 | 1 |" in debug_md
 
 
 def test_six_photos_triggers_truncation_warning() -> None:
@@ -244,7 +264,7 @@ def test_six_photos_triggers_truncation_warning() -> None:
             ("Mom", [_png_bytes(10) for _ in range(6)]),
             ("Dad", [_png_bytes(20)]),
         ],
-        children_input=[("Child", [_png_bytes(30)])],
+        subjects_input=[("Child", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert "first 5 of 6" in warnings_html
@@ -260,7 +280,7 @@ def test_balanced_and_low_match_badges() -> None:
     _, balanced_html, _, _, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", [_png_bytes(10)]), ("Parent B", [_png_bytes(20)])],
-        children_input=[("Child", [_png_bytes(10)])],
+        subjects_input=[("Child", [_png_bytes(10)])],
         pipeline_factory=factory,
     )
     assert BADGE_BALANCED in balanced_html
@@ -270,7 +290,7 @@ def test_balanced_and_low_match_badges() -> None:
     _, low_html, _, _, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", [_png_bytes(10)]), ("Parent B", [_png_bytes(20)])],
-        children_input=[("Child", [_png_bytes(30)])],
+        subjects_input=[("Child", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert BADGE_LOW_MATCH in low_html
@@ -298,7 +318,7 @@ def test_quality_warnings_surface_no_face_multiple_faces_and_small_face() -> Non
             ("Parent A", [_png_bytes(1), _png_bytes(2), _png_bytes(3)]),
             ("Parent B", [_png_bytes(4)]),
         ],
-        children_input=[("Child", [_png_bytes(5)])],
+        subjects_input=[("Child", [_png_bytes(5)])],
         pipeline_factory=factory,
     )
 
@@ -317,7 +337,7 @@ def test_model_switching_invokes_requested_model_id() -> None:
         status, _, _, _, debug_md = run_comparison(
             model_id=mid,
             relatives_input=[("Parent A", [_png_bytes(10)]), ("Parent B", [_png_bytes(20)])],
-            children_input=[("Child", [_png_bytes(30)])],
+            subjects_input=[("Child", [_png_bytes(30)])],
             pipeline_factory=factory,
         )
         assert mid in debug_md
@@ -332,22 +352,22 @@ def test_model_switching_invokes_requested_model_id() -> None:
 def test_graceful_errors_on_empty_unreadable_and_zero_face_inputs() -> None:
     empty_factory = _make_factory({}, detector=FakeDetector(handler=lambda _: []))
 
-    # Missing children.
+    # Missing subjects.
     status, results_html, _, gallery, _ = run_comparison(
         model_id="auraface_v1",
-        relatives_input=[("Parent A", [_png_bytes(10)])],
-        children_input=[("Child 1", [])],
+        relatives_input=[("Relative 1", [_png_bytes(10)])],
+        subjects_input=[("Person to Compare", [])],
         pipeline_factory=empty_factory,
     )
     assert "Error" in status
-    assert "at least 1 child" in results_html
+    assert "at least 1 person to compare" in results_html
     assert gallery == []
 
     # Missing relatives.
     status, results_html, _, gallery, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", None), ("Parent B", [])],
-        children_input=[("Child 1", [_png_bytes(10)])],
+        subjects_input=[("Child 1", [_png_bytes(10)])],
         pipeline_factory=empty_factory,
     )
     assert "Error" in status
@@ -358,7 +378,7 @@ def test_graceful_errors_on_empty_unreadable_and_zero_face_inputs() -> None:
     status, results_html, warnings_html, gallery, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", [b"corrupt"])],
-        children_input=[("Child 1", [_png_bytes(10)])],
+        subjects_input=[("Child 1", [_png_bytes(10)])],
         pipeline_factory=empty_factory,
     )
     assert "Error" in status
@@ -370,7 +390,7 @@ def test_graceful_errors_on_empty_unreadable_and_zero_face_inputs() -> None:
     status, results_html, warnings_html, gallery, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", [_png_bytes(10)])],
-        children_input=[("Child 1", [_png_bytes(20)])],
+        subjects_input=[("Child 1", [_png_bytes(20)])],
         pipeline_factory=empty_factory,
     )
     assert "Error" in status
@@ -382,7 +402,7 @@ def test_graceful_errors_on_empty_unreadable_and_zero_face_inputs() -> None:
     status, results_html, _, _, _ = run_comparison(
         model_id="invalid_model",
         relatives_input=[("Parent A", [_png_bytes(10)])],
-        children_input=[("Child 1", [_png_bytes(20)])],
+        subjects_input=[("Child 1", [_png_bytes(20)])],
         pipeline_factory=empty_factory,
     )
     assert "Error" in status
@@ -397,7 +417,7 @@ def test_html_escaping_prevents_injection_in_user_labels() -> None:
             ("<script>alert(1)</script>", [_png_bytes(10)]),
             ("Parent B", [_png_bytes(20)]),
         ],
-        children_input=[("<b>Child</b>", [_png_bytes(30)])],
+        subjects_input=[("<b>Child</b>", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert "<script>" not in results_html
@@ -414,7 +434,7 @@ def test_ephemeral_privacy_writes_zero_files_to_disk(
     run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Mom", [_png_bytes(10)]), ("Dad", [_png_bytes(20)])],
-        children_input=[("Child", [_png_bytes(30)])],
+        subjects_input=[("Child", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert list(tmp_path.rglob("*")) == []
@@ -470,19 +490,19 @@ def test_gradio_http_upload_cleanup_inline_crops_and_no_second_client_download(
         assert Path(p).resolve().is_relative_to(temp_dir.resolve())
 
     compare_dep = next(dep for dep in demo.fns.values() if dep.fn.__name__ == "_handle_compare")
-    rel_names = ["Mom", "Dad", "Grandparent", "Aunt", "Uncle", "Relative 6"]
+    subject_names = ["Person to Compare", "Person 2", "Person 3", "Person 4"]
+    subject_files = [[uploaded_paths[2]], None, None, None]
+    rel_names = ["Mom", "Dad", "Relative 3", "Relative 4", "Relative 5", "Relative 6"]
     rel_files = [[uploaded_paths[0]], [uploaded_paths[1]], None, None, None, None]
-    child_names = ["Child 1", "Child 2", "Child 3", "Child 4"]
-    child_files = [[uploaded_paths[2]], None, None, None]
 
     status, results_html, warnings_html, crops_html, debug_md, *_ = compare_dep.fn(
         "auraface_v1",
-        2,
         1,
+        2,
+        *subject_names,
+        *subject_files,
         *rel_names,
         *rel_files,
-        *child_names,
-        *child_files,
     )
     assert "Closest match: Mom" in results_html
     assert warnings_html == ""
@@ -540,7 +560,7 @@ def test_decode_limits_and_photo_cap_before_decode(
     status, results_html, warnings_html, gallery, debug_md = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Mom", mom_uploads), ("Dad", [_png_bytes(20)])],
-        children_input=[("Child", [_png_bytes(30)])],
+        subjects_input=[("Child", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert "Unable to complete" not in results_html
@@ -553,7 +573,7 @@ def test_decode_limits_and_photo_cap_before_decode(
     _, results_html2, warnings_html2, gallery2, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Mom", [b"corrupt", _png_bytes(10)]), ("Dad", [_png_bytes(20)])],
-        children_input=[("Child", [_png_bytes(30)])],
+        subjects_input=[("Child", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert "Unable to complete" not in results_html2
@@ -604,24 +624,24 @@ def test_gradio_http_upload_routes_into_dev_shm_when_env_unset(
         assert Path(p).resolve().is_relative_to(cache_path)
 
     compare_dep = next(dep for dep in demo.fns.values() if dep.fn.__name__ == "_handle_compare")
+    subject_files = [[uploaded_paths[2]], None, None, None]
     rel_files = [[uploaded_paths[0]], [uploaded_paths[1]], None, None, None, None]
-    child_files = [[uploaded_paths[2]], None, None, None]
     compare_dep.fn(
         "auraface_v1",
-        2,
         1,
+        2,
+        "Person to Compare",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        *subject_files,
         "Mom",
         "Dad",
-        "Grandparent",
-        "Aunt",
-        "Uncle",
+        "Relative 3",
+        "Relative 4",
+        "Relative 5",
         "Relative 6",
         *rel_files,
-        "Child 1",
-        "Child 2",
-        "Child 3",
-        "Child 4",
-        *child_files,
     )
     for p in uploaded_paths:
         assert not Path(p).exists()
@@ -639,7 +659,7 @@ def test_per_run_pixel_budget_and_relative_corrupt_and_empty_results(
     _, results_html, warnings_html, _, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Mom", [img_10k, img_10k, img_10k]), ("Dad", [img_10k])],
-        children_input=[("Child", [img_10k])],
+        subjects_input=[("Child", [img_10k])],
         pipeline_factory=factory,
     )
     assert "pixel" in warnings_html.lower()
@@ -650,7 +670,7 @@ def test_per_run_pixel_budget_and_relative_corrupt_and_empty_results(
     _, results_html2, warnings_html2, gallery2, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", [b"corrupt"]), ("Parent B", [_png_bytes(20)])],
-        children_input=[("Child", [_png_bytes(30)])],
+        subjects_input=[("Child", [_png_bytes(30)])],
         pipeline_factory=factory,
     )
     assert "Unable to complete" not in results_html2
@@ -662,13 +682,13 @@ def test_per_run_pixel_budget_and_relative_corrupt_and_empty_results(
     class _EmptyPipeline:
         calibration = _make_profile()
 
-        def compare_many(self, children, relatives):
+        def compare_many(self, subjects, relatives):
             return []
 
     status, err_html, _, gallery3, _ = run_comparison(
         model_id="auraface_v1",
         relatives_input=[("Parent A", [_png_bytes(10)])],
-        children_input=[("Child 1", [_png_bytes(30)]), ("Child 2", [_png_bytes(30)])],
+        subjects_input=[("Child 1", [_png_bytes(30)]), ("Child 2", [_png_bytes(30)])],
         pipeline_factory=lambda _mid: _EmptyPipeline(),  # type: ignore[arg-type,return-value]
     )
     assert "Error" in status

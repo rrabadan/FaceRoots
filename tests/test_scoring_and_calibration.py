@@ -227,26 +227,28 @@ def test_score_relatives_bands_for_1_2_and_3_relatives() -> None:
         low_match_min_z=1.5,
     )
 
-    child = _make_person_embedding("c1", "Child 1", _basis(0), warnings=("child_warn",))
+    subject = _make_person_embedding("s1", "Subject 1", _basis(0), warnings=("subject_warn",))
     strong = _make_person_embedding("r1", "Mom", 0.5 * _basis(0) + 0.866 * _basis(1), ("mom_warn",))
     close = _make_person_embedding("r2", "Dad", 0.48 * _basis(0) + 0.877 * _basis(2))
     weak = _make_person_embedding("r3", "Uncle", _basis(3))
 
     # 1 relative above threshold -> winner, never balanced.
-    one_res = score_relatives(child, [strong], profile)
+    one_res = score_relatives(subject, [strong], profile)
+    assert one_res.subject_id == "s1"
+    assert one_res.subject_label == "Subject 1"
     assert one_res.is_balanced is False
     assert one_res.is_low_overall_match is False
     assert one_res.winner_label == "Mom"
     assert one_res.scores[0].relative_share_pct == pytest.approx(100.0, abs=1e-6)
 
     # 1 relative below threshold -> low overall match, no winner.
-    one_low = score_relatives(child, [weak], profile)
+    one_low = score_relatives(subject, [weak], profile)
     assert one_low.is_balanced is False
     assert one_low.is_low_overall_match is True
     assert one_low.winner_label is None
 
     # 2 relatives with close z-scores -> balanced, no winner.
-    two_bal = score_relatives(child, [strong, close], profile)
+    two_bal = score_relatives(subject, [strong, close], profile)
     assert two_bal.is_balanced is True
     assert two_bal.is_low_overall_match is False
     assert two_bal.winner_label is None
@@ -254,12 +256,12 @@ def test_score_relatives_bands_for_1_2_and_3_relatives() -> None:
 
     # 3+ relatives with clear winner & warning propagation.
     aunt = _make_person_embedding("r4", "Aunt", _basis(4))
-    three_res = score_relatives(child, [strong, weak, aunt], profile)
+    three_res = score_relatives(subject, [strong, weak, aunt], profile)
     assert three_res.is_balanced is False
     assert three_res.is_low_overall_match is False
     assert three_res.winner_label == "Mom"
     assert sum(s.relative_share_pct for s in three_res.scores) == pytest.approx(100.0, abs=1e-6)
-    assert "child_warn" in three_res.warnings
+    assert "subject_warn" in three_res.warnings
     assert "mom_warn" in three_res.warnings
 
     # 3+ relatives with exact delta == balanced_delta_z -> NOT balanced.
@@ -269,12 +271,12 @@ def test_score_relatives_bands_for_1_2_and_3_relatives() -> None:
     exact_b = _make_person_embedding(
         "b", "B", 0.25 * _basis(0) + math.sqrt(1 - 0.25**2) * _basis(2)
     )
-    exact_res = score_relatives(child, [exact_a, exact_b], profile)
+    exact_res = score_relatives(subject, [exact_a, exact_b], profile)
     assert exact_res.is_balanced is False
     assert exact_res.winner_label == "A"
 
     with pytest.raises(ValueError, match="At least one relative"):
-        score_relatives(child, [], profile)
+        score_relatives(subject, [], profile)
 
 
 # ---------------------------------------------------------------------------
@@ -480,14 +482,14 @@ def test_eval_families_no_args_exits_cleanly(capsys: pytest.CaptureFixture[str])
 
 def test_eval_families_local_folders_offline(tmp_path: Path) -> None:
     families_root = tmp_path / "families"
-    # Family 1: valid with 2 children and 2 relatives across mixed extensions.
+    # Family 1: valid with both subject_* and child_* default prefixes plus 2 relatives.
     _save_tagged_image(families_root / "smith" / "Mom" / "m1.jpg", tag=10, size=(256, 256))
     _save_tagged_image(families_root / "smith" / "Dad" / "d1.png", tag=20, size=(256, 256))
-    _save_tagged_image(families_root / "smith" / "child_1" / "c1.webp", tag=30, size=(256, 256))
+    _save_tagged_image(families_root / "smith" / "subject_1" / "s1.webp", tag=30, size=(256, 256))
     _save_tagged_image(families_root / "smith" / "ChildTwo" / "c2.jpeg", tag=40, size=(256, 256))
     # Family 2: incomplete (missing relatives) should be skipped.
     _save_tagged_image(
-        families_root / "incomplete" / "child_only" / "c1.png", tag=50, size=(256, 256)
+        families_root / "incomplete" / "subject_only" / "s1.png", tag=50, size=(256, 256)
     )
 
     mom_v = _basis(0)
@@ -518,14 +520,59 @@ def test_eval_families_local_folders_offline(tmp_path: Path) -> None:
 
     assert len(summaries) == 1
     assert summaries[0].family_name == "smith"
-    results_by_child = {r.child_label: r for r in summaries[0].results}
-    assert results_by_child["child_1"].winner_label == "Mom"
-    assert results_by_child["ChildTwo"].winner_label == "Dad"
+    results_by_subject = {r.subject_label: r for r in summaries[0].results}
+    assert results_by_subject["subject_1"].winner_label == "Mom"
+    assert results_by_subject["ChildTwo"].winner_label == "Dad"
 
     formatted = eval_families.format_family_summaries(summaries)
     assert "Family: smith" in formatted
+    assert "Subject: subject_1" in formatted
+    assert "Subject: ChildTwo" in formatted
     assert "Closest: Mom" in formatted
     assert "Closest: Dad" in formatted
+
+
+def test_eval_families_subject_prefix_parsing_and_override(tmp_path: Path) -> None:
+    assert eval_families.parse_subject_prefixes(None) == ("subject", "child")
+
+    args = eval_families.build_parser().parse_args(
+        ["--subject-prefix", "Target,Person", "--subject-prefix", "target"]
+    )
+    assert eval_families.parse_subject_prefixes(args.subject_prefix) == ("target", "person")
+
+    with pytest.raises(ValueError, match="subject-prefix"):
+        eval_families.parse_subject_prefixes([" ,  "])
+
+    families_root = tmp_path / "families"
+    _save_tagged_image(families_root / "fam" / "target_me" / "t1.png", tag=10, size=(256, 256))
+    _save_tagged_image(families_root / "fam" / "sibling" / "s1.png", tag=20, size=(256, 256))
+    _save_tagged_image(families_root / "fam" / "grandma" / "g1.png", tag=30, size=(256, 256))
+
+    pipeline = FamilySimilarityPipeline(
+        FakeDetector(),
+        _CountingEmbedder({10: _basis(0), 20: _basis(0), 30: _basis(1)}),
+        calibration=CalibrationProfile(
+            model_id="auraface_v1",
+            mu_unrel=0.0,
+            sigma_unrel=0.1,
+            balanced_delta_z=0.5,
+            low_match_min_z=1.5,
+        ),
+    )
+    summaries = eval_families.evaluate_families(
+        families_root,
+        pipeline,
+        subject_prefixes=("target",),
+    )
+    assert len(summaries) == 1
+    assert len(summaries[0].results) == 1
+    res = summaries[0].results[0]
+    assert res.subject_label == "target_me"
+    assert res.winner_label == "sibling"
+    assert {s.label for s in res.scores} == {"sibling", "grandma"}
+
+    with pytest.raises(ValueError, match="subject prefix"):
+        eval_families.discover_families(families_root, subject_prefixes=("  ",))
 
 
 def test_eval_families_kinfacew_synthetic_mat(tmp_path: Path) -> None:
@@ -602,26 +649,26 @@ def test_eval_families_kinfacew_synthetic_mat(tmp_path: Path) -> None:
 
 
 def test_mean_pairwise_cosine_eliminates_multi_photo_inflation() -> None:
-    child_vec = _basis(0)
+    subject_vec = _basis(0)
     parent_a_single = l2_normalize(0.20 * _basis(0) + math.sqrt(1 - 0.20**2) * _basis(1))
-    # 5 photos of Parent B with identical cosine 0.20 to child and orthogonal intra-person spread.
+    # 5 photos of Parent B with identical cosine 0.20 to subject and orthogonal intra-person spread.
     parent_b_photos = tuple(
         l2_normalize(0.20 * _basis(0) + math.sqrt(1 - 0.20**2) * _basis(10 + i))
         for i in range(5)
     )
-    assert mean_pairwise_cosine([child_vec], [parent_a_single]) == pytest.approx(0.20, abs=1e-6)
-    assert mean_pairwise_cosine([child_vec], parent_b_photos) == pytest.approx(0.20, abs=1e-6)
+    assert mean_pairwise_cosine([subject_vec], [parent_a_single]) == pytest.approx(0.20, abs=1e-6)
+    assert mean_pairwise_cosine([subject_vec], parent_b_photos) == pytest.approx(0.20, abs=1e-6)
 
     profile = CalibrationProfile(model_id="auraface_v1", mu_unrel=0.0, sigma_unrel=0.1)
-    child_emb = PersonEmbedding(
-        person_id="c",
-        label="Child",
-        embedding=child_vec,
+    subject_emb = PersonEmbedding(
+        person_id="s",
+        label="Subject",
+        embedding=subject_vec,
         num_photos_used=1,
         num_photos_input=1,
         warnings=(),
         aligned_crops=(),
-        photo_embeddings=(child_vec,),
+        photo_embeddings=(subject_vec,),
     )
     rel_a = PersonEmbedding(
         person_id="a",
@@ -643,7 +690,7 @@ def test_mean_pairwise_cosine_eliminates_multi_photo_inflation() -> None:
         aligned_crops=(),
         photo_embeddings=parent_b_photos,
     )
-    res = score_relatives(child_emb, [rel_a, rel_b], profile)
+    res = score_relatives(subject_emb, [rel_a, rel_b], profile)
     assert res.scores[0].raw_cosine == pytest.approx(0.20, abs=1e-6)
     assert res.scores[1].raw_cosine == pytest.approx(0.20, abs=1e-6)
     assert res.scores[0].relative_share_pct == pytest.approx(50.0, abs=1e-6)

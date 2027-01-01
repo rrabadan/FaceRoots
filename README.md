@@ -1,6 +1,6 @@
 # FaceRoots
 
-Ephemeral computer-vision Proof of Concept (PoC) that compares 1–5 face photos per relative (default 2 parents, extensible to grandparents/aunts/uncles) against 1+ children and outputs:
+Ephemeral computer-vision Proof of Concept (PoC) that compares 1+ people (subjects) against 2+ relatives (parents, grandparents, siblings, aunts/uncles, etc.) using 1–5 face photos per person and outputs:
 
 1. **Calibrated per-relative likeness (0–100%)** anchored against an empirical LFW unrelated-face baseline.
 2. **Relative percentage split** across selected relatives (temperature-scaled softmax over z-scores), with **"Balanced / Too close to call"** and **"Low overall resemblance"** badges.
@@ -58,7 +58,8 @@ uv run python app/gradio_app.py
 Key PoC capabilities:
 - **Model switcher** (`auraface_v1` Apache-2.0 default vs. `buffalo_l` non-commercial research) with live license notice.
 - **Ephemeral processing** with RAM-backed Gradio temp storage (`/dev/shm`), immediate post-run upload deletion, inline base64 crops, and an explicit privacy notice.
-- **1–5 photos per person** across default Parent A / Parent B, extensible extra relatives (e.g., grandparent, aunt, uncle), and 1+ children (`compare_many`).
+- **1–5 photos per person** with editable defaults (**Person to Compare**, **Relative 1**, **Relative 2**, plus **`+ Add Person`** / **`+ Add Relative`** for extra subjects and relatives such as parents, grandparents, siblings, aunts, or uncles) via `compare_many`.
+- **Transparency note** reminding users that scores reflect visual similarity and can be influenced by age and gender similarity.
 - **Interpretable outputs**: winner / **Balanced / Too close to call** / **Low overall resemblance** badges, calibrated 0–100% likeness scores, relative percentage split, aligned `112×112` face crop gallery thumbnails, quality warning banners (`no_face`, `multiple_faces`, `small_face`), and a collapsible **Advanced / Debug** accordion showing raw cosine similarity, z-scores, photo counts, and active calibration stats.
 
 ## Local Family & KinFaceW-II Evaluation
@@ -66,8 +67,11 @@ Key PoC capabilities:
 Evaluate local family folders or an optional KinFaceW-II directory using `scripts/eval_families.py`:
 
 ```bash
-# Local family folder evaluation
+# Local family folder evaluation (default subject prefixes: subject, child)
 uv run python scripts/eval_families.py --families-dir data/eval_families --model auraface_v1
+
+# Override which folder prefixes identify subjects (repeatable or comma-separated)
+uv run python scripts/eval_families.py --families-dir data/eval_families --subject-prefix target
 
 # Optional KinFaceW-II kinship benchmark (F-S / F-D / M-S / M-D breakdown)
 uv run python scripts/eval_families.py --kinfacew-dir data/KinFaceW-II --model auraface_v1
@@ -83,9 +87,9 @@ data/eval_families/
     │   └── img2.png
     ├── parent_b/
     │   └── img1.jpg
-    ├── grandparent/      # Any folder not starting with "child" is treated as a relative
+    ├── grandparent/      # Any folder not matching --subject-prefix is treated as a relative
     │   └── img1.webp
-    └── child_1/          # Folders starting with "child" are evaluated as children
+    └── subject_1/        # Folders starting with "subject" or "child" (default) are evaluated as subjects
         └── img1.jpg
 ```
 

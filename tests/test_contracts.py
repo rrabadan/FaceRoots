@@ -101,14 +101,17 @@ def test_pipeline_compare_and_compare_many_with_multi_photo_averaging() -> None:
         calibration=profile,
     )
 
-    child = PersonInput("child_1", "Child A", [make_tagged_rgb(40)])
+    subject = PersonInput("subject_1", "Subject A", [make_tagged_rgb(40)])
     relatives = [
         PersonInput("mom", "Mom", [make_tagged_rgb(10), make_tagged_rgb(11)]),
         PersonInput("dad", "Dad", [make_tagged_rgb(20)]),
         PersonInput("grandpa", "Grandpa", [make_tagged_rgb(30)]),
     ]
-    result = pipeline.compare(child, relatives)
+    result = pipeline.compare(subject, relatives)
 
+    assert result.subject_id == "subject_1"
+    assert result.subject_label == "Subject A"
+    assert result.subject_embedding.num_photos_used == 1
     assert result.winner_label == "Mom"
     assert result.is_balanced is False
     assert result.is_low_overall_match is False
@@ -117,10 +120,11 @@ def test_pipeline_compare_and_compare_many_with_multi_photo_averaging() -> None:
     assert all(0.0 < s.calibrated_likeness_pct < 100.0 for s in result.scores)
 
     many = pipeline.compare_many(
-        [child, PersonInput("child_2", "Child B", [make_tagged_rgb(40)])],
+        [subject, PersonInput("subject_2", "Subject B", [make_tagged_rgb(40)])],
         relatives,
     )
     assert len(many) == 2
+    assert [r.subject_id for r in many] == ["subject_1", "subject_2"]
     assert many[0].winner_label == many[1].winner_label == "Mom"
 
 
@@ -285,7 +289,7 @@ def test_pipeline_rejects_empty_inputs() -> None:
         pipeline.embed_person(PersonInput("x", "Empty", []))
     with pytest.raises(ValueError, match="At least one relative"):
         pipeline.compare(kid, [])
-    with pytest.raises(ValueError, match="At least one child"):
+    with pytest.raises(ValueError, match="At least one subject"):
         pipeline.compare_many([], [mom])
     with pytest.raises(ValueError, match="At least one relative"):
         pipeline.compare_many([kid], [])
@@ -345,25 +349,25 @@ def test_pipeline_resilience_and_calibration_model_id_guard() -> None:
     assert emb.num_photos_used == 1
     assert any("alignment/embedding failed" in w for w in emb.warnings)
 
-    # One faceless child in the middle must not cancel or misalign other valid children.
+    # One faceless subject in the middle must not cancel or misalign other valid subjects.
     results = pipeline.compare_many(
-        children=[
-            PersonInput("c1", "Child 1", [make_tagged_rgb(20)]),
-            PersonInput("c_bad", "Faceless Child", [make_tagged_rgb(99)]),
-            PersonInput("c3", "Child 3", [make_tagged_rgb(21)]),
+        subjects=[
+            PersonInput("s1", "Subject 1", [make_tagged_rgb(20)]),
+            PersonInput("s_bad", "Faceless Subject", [make_tagged_rgb(99)]),
+            PersonInput("s3", "Subject 3", [make_tagged_rgb(21)]),
         ],
         relatives=[
             PersonInput("r_ok", "Mom", [make_tagged_rgb(10)]),
             PersonInput("r_bad", "Ghost Relative", [make_tagged_rgb(99)]),
         ],
     )
-    assert [r.child_id for r in results] == ["c1", "c3"]
-    assert [r.child_label for r in results] == ["Child 1", "Child 3"]
+    assert [r.subject_id for r in results] == ["s1", "s3"]
+    assert [r.subject_label for r in results] == ["Subject 1", "Subject 3"]
     assert all(len(r.relative_embeddings) == 1 for r in results)
-    # Relative skip warning propagates to EVERY child result.
+    # Relative skip warning propagates to EVERY subject result.
     assert all("Ghost Relative" in "\n".join(r.warnings) for r in results)
-    # Child skip warning is preserved on results[0].
-    assert "Faceless Child" in "\n".join(results[0].warnings)
+    # Subject skip warning is preserved on results[0].
+    assert "Faceless Subject" in "\n".join(results[0].warnings)
 
 
 def test_pipeline_loads_committed_calibration_by_default(

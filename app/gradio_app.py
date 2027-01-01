@@ -161,23 +161,23 @@ def _cleanup_gradio_uploads(
             parent = parent.parent
 
 MAX_RELATIVES = 6
-MAX_CHILDREN = 4
+MAX_SUBJECTS = 4
 MIN_RELATIVES_VISIBLE = 2
-MIN_CHILDREN_VISIBLE = 1
+MIN_SUBJECTS_VISIBLE = 1
 
 DEFAULT_RELATIVE_NAMES: tuple[str, ...] = (
-    "Parent A",
-    "Parent B",
-    "Grandparent",
-    "Aunt",
-    "Uncle",
+    "Relative 1",
+    "Relative 2",
+    "Relative 3",
+    "Relative 4",
+    "Relative 5",
     "Relative 6",
 )
-DEFAULT_CHILD_NAMES: tuple[str, ...] = (
-    "Child 1",
-    "Child 2",
-    "Child 3",
-    "Child 4",
+DEFAULT_SUBJECT_NAMES: tuple[str, ...] = (
+    "Person to Compare",
+    "Person 2",
+    "Person 3",
+    "Person 4",
 )
 
 BADGE_BALANCED = "Balanced / Too close to call"
@@ -548,7 +548,7 @@ def _format_error_html(message: str) -> str:
 
 
 def _render_badges_html(result: ComparisonResult) -> str:
-    """Render verdict pill badges for a single child's ComparisonResult."""
+    """Render verdict pill badges for a single subject's ComparisonResult."""
     badges: list[str] = []
     if result.is_low_overall_match:
         badges.append(
@@ -576,10 +576,10 @@ def _render_badges_html(result: ComparisonResult) -> str:
 
 
 def _render_results_html(results: Sequence[ComparisonResult]) -> str:
-    """Render calibrated likeness bars and relative split bars for all children."""
+    """Render calibrated likeness bars and relative split bars for all subjects."""
     cards: list[str] = []
     for result in results:
-        safe_child = html.escape(result.child_label)
+        safe_subject = html.escape(result.subject_label)
         badges_html = _render_badges_html(result)
 
         color_map = {
@@ -643,7 +643,7 @@ def _render_results_html(results: Sequence[ComparisonResult]) -> str:
             '<div style="display:flex;flex-wrap:wrap;align-items:center;'
             'justify-content:space-between;gap:8px;margin-bottom:12px;'
             'border-bottom:1px solid #f3f4f6;padding-bottom:8px;">'
-            f'<h3 style="margin:0;font-size:1.12rem;color:#111827;">{safe_child}</h3>'
+            f'<h3 style="margin:0;font-size:1.12rem;color:#111827;">{safe_subject}</h3>'
             f"<div>{badges_html}</div>"
             "</div>"
             '<div style="margin-bottom:14px;">'
@@ -669,13 +669,13 @@ def _render_results_html(results: Sequence[ComparisonResult]) -> str:
 
 
 def _collect_gallery_items(results: Sequence[ComparisonResult]) -> list[tuple[np.ndarray, str]]:
-    """Build ``(112x112 RGB crop, caption)`` items for children and deduplicated relatives."""
+    """Build ``(112x112 RGB crop, caption)`` items for subjects and deduplicated relatives."""
     gallery: list[tuple[np.ndarray, str]] = []
     seen_relatives: set[str] = set()
 
     for result in results:
-        for idx, crop in enumerate(result.child_embedding.aligned_crops, start=1):
-            caption = f"{result.child_label} (photo {idx})"
+        for idx, crop in enumerate(result.subject_embedding.aligned_crops, start=1):
+            caption = f"{result.subject_label} (photo {idx})"
             gallery.append((np.ascontiguousarray(crop, dtype=np.uint8), caption))
 
     for result in results:
@@ -728,7 +728,7 @@ def _dedupe_warnings(
     results: Sequence[ComparisonResult],
     extra_notes: Sequence[str] = (),
 ) -> list[str]:
-    """Preserve order while deduplicating shared relative warnings across multiple children."""
+    """Preserve order while deduplicating shared relative warnings across multiple subjects."""
     ordered: list[str] = []
     seen: set[str] = set()
     for note in extra_notes:
@@ -764,14 +764,14 @@ def _format_debug_markdown(
         f"| `low_match_min_z` | `{profile.low_match_min_z:.4f}` |",
         f"| `num_pairs` | `{profile.num_pairs}` |",
         "",
-        "### Per-Child Raw Scores",
+        "### Per-Subject Raw Scores",
         "",
     ]
 
     for result in results:
         lines.extend(
             [
-                f"#### {result.child_label}",
+                f"#### {result.subject_label}",
                 "",
                 "| Relative | Raw Cosine | z-score | Calibrated Likeness | Relative Share |",
                 "| :--- | ---: | ---: | ---: | ---: |",
@@ -795,9 +795,9 @@ def _format_debug_markdown(
     seen_people: list[tuple[str, PersonEmbedding]] = []
     seen_ids: set[str] = set()
     for result in results:
-        if result.child_embedding.person_id not in seen_ids:
-            seen_ids.add(result.child_embedding.person_id)
-            seen_people.append(("Child", result.child_embedding))
+        if result.subject_embedding.person_id not in seen_ids:
+            seen_ids.add(result.subject_embedding.person_id)
+            seen_people.append(("Subject", result.subject_embedding))
     for result in results:
         for rel_emb in result.relative_embeddings:
             if rel_emb.person_id not in seen_ids:
@@ -820,7 +820,7 @@ def _format_debug_markdown(
 def run_comparison(
     model_id: str,
     relatives_input: Sequence[tuple[str, Sequence[Any] | None]],
-    children_input: Sequence[tuple[str, Sequence[Any] | None]],
+    subjects_input: Sequence[tuple[str, Sequence[Any] | None]],
     pipeline_factory: PipelineFactory,
 ) -> tuple[str, str, str, list[tuple[np.ndarray, str]], str]:
     """Execute a full in-memory comparison and return UI output values.
@@ -840,14 +840,14 @@ def run_comparison(
         default_names=DEFAULT_RELATIVE_NAMES,
         pixel_budget=pixel_budget,
     )
-    children, child_skipped, child_errors, child_counts = _build_person_inputs(
-        children_input,
-        role_prefix="child",
-        default_names=DEFAULT_CHILD_NAMES,
+    subjects, subject_skipped, subject_errors, subject_counts = _build_person_inputs(
+        subjects_input,
+        role_prefix="subject",
+        default_names=DEFAULT_SUBJECT_NAMES,
         pixel_budget=pixel_budget,
     )
 
-    decode_errors = [*rel_errors, *child_errors]
+    decode_errors = [*rel_errors, *subject_errors]
     if not relatives:
         if decode_errors:
             msg = " ".join(decode_errors)
@@ -858,10 +858,10 @@ def run_comparison(
                 [],
                 "",
             )
-        msg = "Please upload at least 1 photo for at least 1 relative (e.g., Parent A)."
+        msg = "Please upload at least 1 photo for at least 1 relative (e.g., Relative 1)."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
-    if not children:
+    if not subjects:
         if decode_errors:
             msg = " ".join(decode_errors)
             return (
@@ -871,7 +871,7 @@ def run_comparison(
                 [],
                 "",
             )
-        msg = "Please upload at least 1 photo for at least 1 child."
+        msg = "Please upload at least 1 photo for at least 1 person to compare."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
     try:
@@ -893,10 +893,10 @@ def run_comparison(
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
     try:
-        if len(children) == 1:
-            results = [pipeline.compare(children[0], relatives)]
+        if len(subjects) == 1:
+            results = [pipeline.compare(subjects[0], relatives)]
         else:
-            results = pipeline.compare_many(children, relatives)
+            results = pipeline.compare_many(subjects, relatives)
     except ValueError as exc:
         msg = str(exc)
         warning_list = [msg] if "no detectable faces" in msg.lower() else []
@@ -923,7 +923,7 @@ def run_comparison(
 
     active_notes = [
         *decode_errors,
-        *(n for n in (*rel_skipped, *child_skipped) if "no photos uploaded" not in n),
+        *(n for n in (*rel_skipped, *subject_skipped) if "no photos uploaded" not in n),
     ]
     if pipeline.calibration.num_pairs == 0:
         active_notes.append(
@@ -937,13 +937,13 @@ def run_comparison(
     debug_md = _format_debug_markdown(
         results,
         pipeline.calibration,
-        input_counts={**rel_counts, **child_counts},
+        input_counts={**rel_counts, **subject_counts},
     )
 
     spec = MODEL_SPECS[model_id]
     num_relatives_used = len(results[0].relative_embeddings)
     status_md = (
-        f"Compared **{len(results)}** child(ren) against **{num_relatives_used}** relative(s) "
+        f"Compared **{len(results)}** person(s) against **{num_relatives_used}** relative(s) "
         f"using **{spec.display_name}** (ephemeral CPU inference; uploads deleted after scoring)."
     )
     return status_md, results_html, warnings_html, gallery_items, debug_md
@@ -963,11 +963,15 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
     )
 
     with gr.Blocks(
-        title="FaceRoots — Family Similarity PoC",
+        title="FaceRoots — Family Resemblance PoC",
         delete_cache=_GRADIO_DELETE_CACHE,
     ) as demo:
         demo.max_file_size = MAX_UPLOAD_BYTES
-        gr.Markdown("# FaceRoots — Family Facial Similarity PoC")
+        gr.Markdown("# FaceRoots — Family Resemblance PoC")
+        gr.Markdown(
+            "Compare any person against 2 or more relatives (parents, grandparents, siblings, "
+            "aunts/uncles) using 1–5 photos per person."
+        )
         gr.HTML(
             '<div class="ff-banner ff-privacy-banner" '
             'style="background:#ecfdf5;border:1px solid #6ee7b7;color:#065f46;'
@@ -981,6 +985,10 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             "after scoring. When hosted remotely, photos are sent to that server for ephemeral "
             "processing."
             "</div>"
+        )
+        gr.Markdown(
+            "*Note:* Scores reflect visual similarity and can be influenced by age and gender "
+            "similarity."
         )
 
         with gr.Row():
@@ -1005,11 +1013,47 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             outputs=[license_badge],
         )
 
+        subject_count_state = gr.State(value=MIN_SUBJECTS_VISIBLE)
         rel_count_state = gr.State(value=MIN_RELATIVES_VISIBLE)
-        child_count_state = gr.State(value=MIN_CHILDREN_VISIBLE)
 
         gr.Markdown(
-            f"## 1. Relatives (upload 1–{MAX_PHOTOS_PER_PERSON} photos per person, "
+            f"## 1. Person(s) to Compare (upload 1–{MAX_PHOTOS_PER_PERSON} photos per person, "
+            f"up to {MAX_SUBJECTS} people)"
+        )
+        with gr.Row():
+            add_subject_btn = gr.Button("+ Add Person", size="sm")
+            rem_subject_btn = gr.Button("- Remove Last Person", size="sm")
+
+        subject_groups: list[gr.Group] = []
+        subject_name_inputs: list[gr.Textbox] = []
+        subject_file_inputs: list[gr.File] = []
+
+        for idx in range(MAX_SUBJECTS):
+            default_name = DEFAULT_SUBJECT_NAMES[idx]
+            with gr.Group(visible=(idx < MIN_SUBJECTS_VISIBLE)) as group:
+                with gr.Row():
+                    name_box = gr.Textbox(
+                        value=default_name,
+                        label=(
+                            "Person to Compare Name" if idx == 0 else f"Person {idx + 1} Name"
+                        ),
+                        placeholder=default_name,
+                        scale=1,
+                    )
+                    file_box = gr.File(
+                        file_count="multiple",
+                        file_types=["image"],
+                        type="filepath",
+                        label=f"Photos (1–{MAX_PHOTOS_PER_PERSON}, extra ignored)",
+                        scale=3,
+                    )
+            subject_groups.append(group)
+            subject_name_inputs.append(name_box)
+            subject_file_inputs.append(file_box)
+
+        gr.Markdown(
+            f"## 2. Relatives to Compare Against (upload 1–{MAX_PHOTOS_PER_PERSON} photos per "
+            "relative — e.g., parents, grandparents, siblings, aunts/uncles; "
             f"up to {MAX_RELATIVES} relatives)"
         )
         with gr.Row():
@@ -1041,39 +1085,6 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             rel_name_inputs.append(name_box)
             rel_file_inputs.append(file_box)
 
-        gr.Markdown(
-            f"## 2. Children (upload 1–{MAX_PHOTOS_PER_PERSON} photos per child, "
-            f"up to {MAX_CHILDREN} children)"
-        )
-        with gr.Row():
-            add_child_btn = gr.Button("+ Add Child", size="sm")
-            rem_child_btn = gr.Button("- Remove Last Child", size="sm")
-
-        child_groups: list[gr.Group] = []
-        child_name_inputs: list[gr.Textbox] = []
-        child_file_inputs: list[gr.File] = []
-
-        for idx in range(MAX_CHILDREN):
-            default_name = DEFAULT_CHILD_NAMES[idx]
-            with gr.Group(visible=(idx < MIN_CHILDREN_VISIBLE)) as group:
-                with gr.Row():
-                    name_box = gr.Textbox(
-                        value=default_name,
-                        label=f"Child {idx + 1} Name",
-                        placeholder=default_name,
-                        scale=1,
-                    )
-                    file_box = gr.File(
-                        file_count="multiple",
-                        file_types=["image"],
-                        type="filepath",
-                        label=f"Photos (1–{MAX_PHOTOS_PER_PERSON}, extra ignored)",
-                        scale=3,
-                    )
-            child_groups.append(group)
-            child_name_inputs.append(name_box)
-            child_file_inputs.append(file_box)
-
         compare_btn = gr.Button("Compare Faces", variant="primary", size="lg")
 
         status_md = gr.Markdown(value="Upload photos above and click **Compare Faces**.")
@@ -1089,6 +1100,14 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                 )
             )
 
+        def _add_subject(current: int) -> tuple[Any, ...]:
+            new_count = min(MAX_SUBJECTS, current + 1)
+            return (new_count, *_update_slot_visibility(new_count, MAX_SUBJECTS))
+
+        def _remove_subject(current: int) -> tuple[Any, ...]:
+            new_count = max(MIN_SUBJECTS_VISIBLE, current - 1)
+            return (new_count, *_update_slot_visibility(new_count, MAX_SUBJECTS))
+
         def _add_relative(current: int) -> tuple[Any, ...]:
             new_count = min(MAX_RELATIVES, current + 1)
             return (new_count, *_update_slot_visibility(new_count, MAX_RELATIVES))
@@ -1097,14 +1116,16 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             new_count = max(MIN_RELATIVES_VISIBLE, current - 1)
             return (new_count, *_update_slot_visibility(new_count, MAX_RELATIVES))
 
-        def _add_child(current: int) -> tuple[Any, ...]:
-            new_count = min(MAX_CHILDREN, current + 1)
-            return (new_count, *_update_slot_visibility(new_count, MAX_CHILDREN))
-
-        def _remove_child(current: int) -> tuple[Any, ...]:
-            new_count = max(MIN_CHILDREN_VISIBLE, current - 1)
-            return (new_count, *_update_slot_visibility(new_count, MAX_CHILDREN))
-
+        add_subject_btn.click(
+            fn=_add_subject,
+            inputs=[subject_count_state],
+            outputs=[subject_count_state, *subject_groups],
+        )
+        rem_subject_btn.click(
+            fn=_remove_subject,
+            inputs=[subject_count_state],
+            outputs=[subject_count_state, *subject_groups],
+        )
         add_rel_btn.click(
             fn=_add_relative,
             inputs=[rel_count_state],
@@ -1115,46 +1136,36 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             inputs=[rel_count_state],
             outputs=[rel_count_state, *rel_groups],
         )
-        add_child_btn.click(
-            fn=_add_child,
-            inputs=[child_count_state],
-            outputs=[child_count_state, *child_groups],
-        )
-        rem_child_btn.click(
-            fn=_remove_child,
-            inputs=[child_count_state],
-            outputs=[child_count_state, *child_groups],
-        )
 
         def _handle_compare(
             model_id: str,
+            subject_visible: int,
             rel_visible: int,
-            child_visible: int,
             *values: Any,
         ) -> tuple[Any, ...]:
             idx = 0
+            subject_names = values[idx : idx + MAX_SUBJECTS]
+            idx += MAX_SUBJECTS
+            subject_files = values[idx : idx + MAX_SUBJECTS]
+            idx += MAX_SUBJECTS
             rel_names = values[idx : idx + MAX_RELATIVES]
             idx += MAX_RELATIVES
             rel_files = values[idx : idx + MAX_RELATIVES]
-            idx += MAX_RELATIVES
-            child_names = values[idx : idx + MAX_CHILDREN]
-            idx += MAX_CHILDREN
-            child_files = values[idx : idx + MAX_CHILDREN]
 
+            subjects_input = [
+                (str(subject_names[i]), subject_files[i])
+                for i in range(max(MIN_SUBJECTS_VISIBLE, min(MAX_SUBJECTS, subject_visible)))
+            ]
             relatives_input = [
                 (str(rel_names[i]), rel_files[i])
                 for i in range(max(MIN_RELATIVES_VISIBLE, min(MAX_RELATIVES, rel_visible)))
             ]
-            children_input = [
-                (str(child_names[i]), child_files[i])
-                for i in range(max(MIN_CHILDREN_VISIBLE, min(MAX_CHILDREN, child_visible)))
-            ]
-            all_upload_items = (*rel_files, *child_files)
+            all_upload_items = (*subject_files, *rel_files)
             try:
                 status, results, warns, gallery_items, debug = run_comparison(
                     model_id=model_id,
                     relatives_input=relatives_input,
-                    children_input=children_input,
+                    subjects_input=subjects_input,
                     pipeline_factory=factory,
                 )
                 crops = _render_crops_html(gallery_items)
@@ -1168,7 +1179,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                 )
 
             cleared_files = tuple(
-                gr.update(value=None) for _ in range(MAX_RELATIVES + MAX_CHILDREN)
+                gr.update(value=None) for _ in range(MAX_SUBJECTS + MAX_RELATIVES)
             )
             return (status, results, warns, crops, debug, *cleared_files)
 
@@ -1176,12 +1187,12 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             fn=_handle_compare,
             inputs=[
                 model_dropdown,
+                subject_count_state,
                 rel_count_state,
-                child_count_state,
+                *subject_name_inputs,
+                *subject_file_inputs,
                 *rel_name_inputs,
                 *rel_file_inputs,
-                *child_name_inputs,
-                *child_file_inputs,
             ],
             outputs=[
                 status_md,
@@ -1189,8 +1200,8 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                 warnings_html,
                 crops_html,
                 debug_md,
+                *subject_file_inputs,
                 *rel_file_inputs,
-                *child_file_inputs,
             ],
         )
 
