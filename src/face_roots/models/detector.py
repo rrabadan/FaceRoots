@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,10 @@ def _letterbox_resize(
     new_w = max(1, min(input_w, int(round(orig_w * ratio))))
     new_h = max(1, min(input_h, int(round(orig_h * ratio))))
 
-    resized = cv2.resize(image_rgb, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    interpolation = (
+        cv2.INTER_AREA if (new_w < orig_w or new_h < orig_h) else cv2.INTER_LINEAR
+    )
+    resized = cv2.resize(image_rgb, (new_w, new_h), interpolation=interpolation)
     canvas = np.zeros((input_h, input_w, 3), dtype=np.uint8)
     canvas[:new_h, :new_w, :] = resized
 
@@ -312,12 +316,17 @@ class SCRFDDetector:
         score_thresh: float = 0.5,
         nms_thresh: float = 0.4,
         input_size: tuple[int, int] = (640, 640),
+        pad_retry_ratio: float = 0.25,
         session: Any | None = None,
     ) -> None:
         if not 0.0 <= score_thresh <= 1.0:
             raise ValueError(f"score_thresh must be in [0, 1], got {score_thresh}")
         if not 0.0 <= nms_thresh <= 1.0:
             raise ValueError(f"nms_thresh must be in [0, 1], got {nms_thresh}")
+        if not math.isfinite(pad_retry_ratio) or pad_retry_ratio < 0.0:
+            raise ValueError(
+                f"pad_retry_ratio must be finite and >= 0, got {pad_retry_ratio}"
+            )
         input_w, input_h = input_size
         max_stride = max(DEFAULT_STRIDES)
         if input_w <= 0 or input_h <= 0 or input_w % max_stride != 0 or input_h % max_stride != 0:
@@ -329,6 +338,7 @@ class SCRFDDetector:
         self.score_thresh = score_thresh
         self.nms_thresh = nms_thresh
         self.input_size = (int(input_w), int(input_h))
+        self.pad_retry_ratio = float(pad_retry_ratio)
         self.strides = DEFAULT_STRIDES
         self.num_anchors = DEFAULT_NUM_ANCHORS
 
@@ -346,11 +356,8 @@ class SCRFDDetector:
 
         self._input_name = self._session.get_inputs()[0].name
 
-    def detect(self, image_rgb: np.ndarray) -> list[DetectedFace]:
-        """Detect faces and 5-point landmarks in an (H, W, 3) uint8 RGB image."""
-        _validate_rgb_image(image_rgb)
+    def _detect_once(self, image_rgb: np.ndarray) -> list[DetectedFace]:
         orig_h, orig_w = image_rgb.shape[:2]
-
         canvas, scale_x, scale_y = _letterbox_resize(image_rgb, self.input_size)
         blob = _preprocess_blob(canvas)
         outputs = self._session.run(None, {self._input_name: blob})
@@ -366,3 +373,57 @@ class SCRFDDetector:
             strides=self.strides,
             num_anchors=self.num_anchors,
         )
+
+    def detect(self, image_rgb: np.ndarray) -> list[DetectedFace]:
+        """Detect faces and 5-point landmarks in an (H, W, 3) uint8 RGB image.
+
+        When the initial pass finds zero faces and ``pad_retry_ratio > 0``, retries once on
+        a zero-padded border image to recover tightly cropped faces. Images with no face
+        therefore run the detector twice; pass ``pad_retry_ratio=0.0`` to disable the retry.
+        """
+        _validate_rgb_image(image_rgb)
+        faces = self._detect_once(image_rgb)
+        if faces or self.pad_retry_ratio <= 0.0:
+            return faces
+
+        orig_h, orig_w = image_rgb.shape[:2]
+        pad_y = max(16, int(round(orig_h * self.pad_retry_ratio)))
+        pad_x = max(16, int(round(orig_w * self.pad_retry_ratio)))
+        padded = cv2.copyMakeBorder(
+            image_rgb,
+            pad_y,
+            pad_y,
+            pad_x,
+            pad_x,
+            cv2.BORDER_CONSTANT,
+            value=(0, 0, 0),
+        )
+        padded_faces = self._detect_once(padded)
+        if not padded_faces:
+            return []
+
+        unpadded: list[DetectedFace] = []
+        for face in padded_faces:
+            x1, y1, x2, y2 = face.bbox
+            nx1 = max(0.0, min(float(orig_w), x1 - pad_x))
+            ny1 = max(0.0, min(float(orig_h), y1 - pad_y))
+            nx2 = max(0.0, min(float(orig_w), x2 - pad_x))
+            ny2 = max(0.0, min(float(orig_h), y2 - pad_y))
+            raw_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+            clipped_area = max(0.0, nx2 - nx1) * max(0.0, ny2 - ny1)
+            if nx2 <= nx1 or ny2 <= ny1 or raw_area <= 0.0 or clipped_area < 0.5 * raw_area:
+                continue
+            lm = face.landmarks_5.copy()
+            lm[:, 0] -= float(pad_x)
+            lm[:, 1] -= float(pad_y)
+            unpadded.append(
+                DetectedFace(
+                    bbox=(nx1, ny1, nx2, ny2),
+                    score=face.score,
+                    landmarks_5=np.ascontiguousarray(lm, dtype=np.float32),
+                    face_size_px=float(min(nx2 - nx1, ny2 - ny1)),
+                )
+            )
+
+        unpadded.sort(key=lambda f: f.score, reverse=True)
+        return unpadded

@@ -272,3 +272,28 @@ def test_end_to_end_pipeline_is_ephemeral_with_real_onnx(
     assert sum(s.relative_share_pct for s in result.scores) == pytest.approx(100.0, abs=1e-6)
     assert all(0.0 < s.calibrated_likeness_pct < 100.0 for s in result.scores)
     assert list(tmp_path.rglob("*")) == []
+
+
+def test_real_onnx_detector_handles_tight_zero_margin_crop(
+    lfw_by_person: dict[str, list[Path | np.ndarray]],
+    model_bundles: dict[str, tuple[object, object]],
+) -> None:
+    detector, _ = model_bundles["auraface_v1"]
+    tight_found = 0
+    checked = 0
+    for person in sorted(lfw_by_person):
+        img_rgb = _load_item_rgb(lfw_by_person[person][0])
+        faces = detector.detect(img_rgb)
+        if not faces:
+            continue
+        x1, y1, x2, y2 = (int(round(v)) for v in faces[0].bbox)
+        crop = img_rgb[max(0, y1) : y2, max(0, x1) : x2]
+        if crop.shape[0] < 40 or crop.shape[1] < 40:
+            continue
+        checked += 1
+        if detector.detect(crop):
+            tight_found += 1
+        if checked >= 10:
+            break
+    assert checked >= 5
+    assert tight_found == checked
