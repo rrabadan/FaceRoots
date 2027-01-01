@@ -183,6 +183,37 @@ DEFAULT_SUBJECT_NAMES: tuple[str, ...] = (
 BADGE_BALANCED = "Balanced / Too close to call"
 BADGE_LOW_MATCH = "Low overall resemblance"
 
+SCORE_EXPLAINER_MD = """### How to read the scores
+
+- **Calibrated Likeness (0–100%)**: Visual similarity relative to an empirical baseline of
+  random unrelated faces (LFW) — **not** a DNA/genetic percentage or kinship probability.
+- **Relative Percentage Split (sums to 100%)**: Compares only the relatives you uploaded
+  against each other, so the split always totals 100% even when all matches are weak.
+- **Badges**: **Balanced / Too close to call** appears when the top two relatives are too close
+  to separate reliably. **Low overall resemblance** appears when no relative scores strongly
+  above the unrelated-face baseline.
+- **Multiple Photos (1–5)**: Uploading varied angles and lighting reduces noise without
+  artificially inflating similarity.
+
+### Behind the math
+
+1. **Alignment & embeddings**: Each detected face is aligned with a 5-point Umeyama transform
+   to a `112×112` RGB crop and encoded into a 512-D L2-normalized embedding vector.
+2. **Unbiased multi-photo similarity**: For photo embedding sets $A$ and $B$, we compute the
+   mean pairwise cosine similarity across all pairs:
+   $$\\bar{c} = \\frac{1}{|A|\\,|B|} \\sum_{i,j} \\hat{a}_i \\cdot \\hat{b}_j$$
+   Unlike comparing mean centroids, $\\mathbb{E}[\\bar{c}]$ does not grow as you add more photos.
+3. **Baseline standardization (z-score)**: Scores are standardized against empirical LFW
+   unrelated-pair statistics:
+   $$z = \\frac{\\bar{c} - \\mu_{\\text{unrel}}}{\\sigma_{\\text{unrel}}}$$
+4. **Calibrated likeness %**: A strictly monotonic logistic map converts $z$ into $(0, 100)$:
+   $$\\text{likeness\\%} = \\frac{100}{1 + e^{-k(z - z_0)}}$$
+5. **Relative split %**: Temperature-scaled softmax over the uploaded relatives' z-scores:
+   $$\\text{split}_r = 100 \\cdot \\frac{e^{z_r / T}}{\\sum_j e^{z_j / T}}$$
+   **Balanced** is triggered when $\\Delta z < \\text{balanced\\_delta\\_z}$ (top two relatives),
+   and **Low overall resemblance** when $\\max(z) < \\text{low\\_match\\_min\\_z}$.
+"""
+
 _RELATIVE_COLORS: tuple[str, ...] = (
     "#2563eb",  # blue
     "#db2777",  # pink
@@ -233,9 +264,54 @@ APP_CSS = """
 """
 
 
-def _model_choices() -> list[tuple[str, str]]:
-    """Return Gradio dropdown (label, value) pairs for registered models."""
-    return [(spec.display_name, spec.model_id) for spec in MODEL_SPECS.values()]
+def is_hosted_space() -> bool:
+    """Return True when running inside a Hugging Face Space environment."""
+    return bool(os.environ.get("SPACE_ID"))
+
+
+def resolve_allowed_model_ids(
+    allowed_model_ids: Sequence[str] | None = None,
+) -> tuple[str, ...]:
+    """Resolve and validate enabled model IDs for this deployment.
+
+    Precedence:
+    1. Explicit ``allowed_model_ids`` argument.
+    2. ``FACEROOTS_ALLOWED_MODELS`` environment variable (comma-separated).
+    3. ``(DEFAULT_MODEL_ID,)`` when running in a Hugging Face Space (``SPACE_ID`` set).
+    4. All registered models in ``MODEL_SPECS`` for local execution.
+    """
+    raw_items: Sequence[str]
+    if allowed_model_ids is not None:
+        raw_items = allowed_model_ids
+    elif "FACEROOTS_ALLOWED_MODELS" in os.environ:
+        raw_items = os.environ["FACEROOTS_ALLOWED_MODELS"].split(",")
+    elif is_hosted_space():
+        return (DEFAULT_MODEL_ID,)
+    else:
+        return tuple(MODEL_SPECS.keys())
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        model_id = str(item).strip()
+        if not model_id:
+            continue
+        if model_id not in MODEL_SPECS:
+            available = ", ".join(sorted(MODEL_SPECS))
+            raise KeyError(f"Unknown model_id '{model_id}'. Available: {available}")
+        if model_id not in seen:
+            seen.add(model_id)
+            resolved.append(model_id)
+
+    if not resolved:
+        raise ValueError("At least one valid model_id must be enabled.")
+    return tuple(resolved)
+
+
+def _model_choices(allowed_model_ids: Sequence[str] | None = None) -> list[tuple[str, str]]:
+    """Return Gradio dropdown (label, value) pairs for allowed registered models."""
+    allowed = tuple(MODEL_SPECS.keys()) if allowed_model_ids is None else allowed_model_ids
+    return [(MODEL_SPECS[mid].display_name, mid) for mid in allowed]
 
 
 def format_license_badge(model_id: str) -> str:
@@ -822,6 +898,8 @@ def run_comparison(
     relatives_input: Sequence[tuple[str, Sequence[Any] | None]],
     subjects_input: Sequence[tuple[str, Sequence[Any] | None]],
     pipeline_factory: PipelineFactory,
+    *,
+    allowed_model_ids: Sequence[str] | None = None,
 ) -> tuple[str, str, str, list[tuple[np.ndarray, str]], str]:
     """Execute a full in-memory comparison and return UI output values.
 
@@ -831,6 +909,10 @@ def run_comparison(
     """
     if model_id not in MODEL_SPECS:
         msg = f"Unknown model '{model_id}'. Choose one of: {', '.join(sorted(MODEL_SPECS))}."
+        return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
+    if allowed_model_ids is not None and model_id not in set(allowed_model_ids):
+        enabled = ", ".join(allowed_model_ids)
+        msg = f"Model '{model_id}' is not enabled in this deployment. Enabled: {enabled}."
         return f"**Error:** {msg}", _format_error_html(msg), "", [], ""
 
     pixel_budget = [MAX_TOTAL_PIXELS_PER_RUN]
@@ -955,9 +1037,19 @@ def _update_slot_visibility(count: int, max_slots: int) -> list[dict[str, Any]]:
     return [gr.update(visible=(idx < clamped)) for idx in range(max_slots)]
 
 
-def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
+def build_app(
+    pipeline_factory: PipelineFactory | None = None,
+    *,
+    allowed_model_ids: Sequence[str] | None = None,
+    show_public_space_notice: bool | None = None,
+) -> gr.Blocks:
     """Construct the Gradio PoC interface without loading model weights."""
     configure_gradio_temp_dir()
+    allowed = resolve_allowed_model_ids(allowed_model_ids)
+    default_model = DEFAULT_MODEL_ID if DEFAULT_MODEL_ID in allowed else allowed[0]
+    show_notice = (
+        is_hosted_space() if show_public_space_notice is None else show_public_space_notice
+    )
     factory = (
         pipeline_factory if pipeline_factory is not None else create_default_pipeline_factory()
     )
@@ -986,24 +1078,44 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             "processing."
             "</div>"
         )
+        if show_notice:
+            gr.HTML(
+                '<div class="ff-banner ff-warning-banner" '
+                'style="background:#fffbeb;border:1px solid #f59e0b;color:#78350f;'
+                'border-radius:10px;padding:12px 16px;margin:4px 0 10px 0;">'
+                "<strong>Public Space Notice:</strong> "
+                "This hosted demo processes uploads ephemerally on the server CPU. "
+                "For private, sensitive, or children's photos, please run FaceRoots locally "
+                "(<code>uv run python app/gradio_app.py</code>) instead of uploading them to a "
+                "public Space."
+                "</div>"
+            )
         gr.Markdown(
             "*Note:* Scores reflect visual similarity and can be influenced by age and gender "
             "similarity."
         )
 
+        dropdown_info = (
+            "Hosted deployment uses commercial-safe Apache-2.0 AuraFace only."
+            if len(allowed) == 1 and allowed[0] == "auraface_v1"
+            else (
+                "Switch between commercial-safe Apache-2.0 AuraFace "
+                "and research-only buffalo_l."
+                if len(allowed) > 1
+                else f"Enabled backbone: {MODEL_SPECS[default_model].display_name}."
+            )
+        )
         with gr.Row():
             model_dropdown = gr.Dropdown(
-                choices=_model_choices(),
-                value=DEFAULT_MODEL_ID,
+                choices=_model_choices(allowed),
+                value=default_model,
+                interactive=(len(allowed) > 1),
                 label="Model Backbone",
-                info=(
-                    "Switch between commercial-safe Apache-2.0 AuraFace "
-                    "and research-only buffalo_l."
-                ),
+                info=dropdown_info,
                 scale=2,
             )
             license_badge = gr.HTML(
-                value=format_license_badge(DEFAULT_MODEL_ID),
+                value=format_license_badge(default_model),
                 elem_id="license-badge",
             )
 
@@ -1092,6 +1204,15 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
         results_html = gr.HTML(value="")
         crops_html = gr.HTML(value="", elem_id="aligned-crops")
 
+        with gr.Accordion("How to read these scores (and the math)", open=False):
+            gr.Markdown(
+                value=SCORE_EXPLAINER_MD,
+                latex_delimiters=[
+                    {"left": "$$", "right": "$$", "display": True},
+                    {"left": "$", "right": "$", "display": False},
+                ],
+            )
+
         with gr.Accordion("Advanced / Debug", open=False):
             debug_md = gr.Markdown(
                 value=(
@@ -1167,6 +1288,7 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
                     relatives_input=relatives_input,
                     subjects_input=subjects_input,
                     pipeline_factory=factory,
+                    allowed_model_ids=allowed,
                 )
                 crops = _render_crops_html(gallery_items)
             finally:
@@ -1208,9 +1330,30 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
     return demo
 
 
-def main() -> None:
+def main(
+    *,
+    allowed_model_ids: Sequence[str] | None = None,
+    prefetch_default_model: bool = False,
+    show_public_space_notice: bool | None = None,
+) -> None:
     """Launch the Gradio PoC server with RAM-backed temp storage and upload limits."""
     configure_gradio_temp_dir()
+    allowed = resolve_allowed_model_ids(allowed_model_ids)
+    default_model = DEFAULT_MODEL_ID if DEFAULT_MODEL_ID in allowed else allowed[0]
+
+    if prefetch_default_model or os.environ.get("FACEROOTS_PREFETCH_MODELS") == "1":
+        try:
+            from face_roots.models.registry import ensure_model_files
+
+            logger.info("Prefetching model weights for '%s' ...", default_model)
+            ensure_model_files(default_model, cache_dir=DEFAULT_CACHE_DIR)
+        except Exception as exc:
+            logger.warning(
+                "Startup prefetch failed for '%s': %s (will retry lazily on first comparison).",
+                default_model,
+                exc,
+            )
+
     is_main_thread = threading.current_thread() is threading.main_thread()
     prev_sigterm: Any = None
     if is_main_thread:
@@ -1222,7 +1365,10 @@ def main() -> None:
 
         signal.signal(signal.SIGTERM, _handle_sigterm)
 
-    demo = build_app()
+    demo = build_app(
+        allowed_model_ids=allowed,
+        show_public_space_notice=show_public_space_notice,
+    )
     try:
         demo.launch(css=APP_CSS, max_file_size=MAX_UPLOAD_BYTES)
     finally:
