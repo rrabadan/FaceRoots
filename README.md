@@ -2,7 +2,7 @@
 title: FaceRoots
 emoji: 🌿
 colorFrom: blue
-colorTo: emerald
+colorTo: green
 sdk: gradio
 sdk_version: 6.34.0
 python_version: 3.12

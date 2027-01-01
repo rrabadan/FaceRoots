@@ -868,3 +868,10 @@ def test_hf_space_entrypoint_requirements_and_frontmatter() -> None:
     assert "sdk_version: 6.34.0" in frontmatter
     assert "app_file: app/hf_space.py" in frontmatter
     assert (repo_root / "app" / "hf_space.py").is_file()
+
+    allowed_colors = {"red", "yellow", "green", "blue", "indigo", "purple", "pink", "gray"}
+    fm_map = dict(
+        line.split(":", 1) for line in frontmatter.splitlines() if ":" in line
+    )
+    assert fm_map["colorFrom"].strip() in allowed_colors
+    assert fm_map["colorTo"].strip() in allowed_colors
