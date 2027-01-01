@@ -9,7 +9,12 @@ python_version: "3.12"
 app_file: app/hf_space.py
 license: apache-2.0
 pinned: false
-short_description: Ephemeral family facial resemblance PoC (AuraFace ONNX)
+short_description: Who do you look like most? Compare faces with relatives!
+tags:
+  - face-recognition
+  - image-analysis
+  - computer-vision
+  - onnx
 ---
 
 # FaceRoots
