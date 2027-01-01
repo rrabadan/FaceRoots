@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -11,7 +12,9 @@ if os.environ.get("SPACES_ZERO_GPU") == "1":
     try:
         import spaces as _spaces  # noqa: F401
     except ImportError:
-        pass
+        logging.getLogger(__name__).warning(
+            "SPACES_ZERO_GPU=1 is set but 'spaces' could not be imported."
+        )
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC_DIR = _REPO_ROOT / "src"

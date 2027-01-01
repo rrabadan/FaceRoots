@@ -566,9 +566,13 @@ def test_scrfd_detector_uses_cpu_provider(
 def test_ort_provider_selection_and_cuda_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    import logging
+
     import onnxruntime as ort
 
+    from face_roots.models import _ort as ort_mod
     from face_roots.models._ort import create_onnx_session, select_onnx_providers
 
     monkeypatch.setattr(
@@ -589,11 +593,13 @@ def test_ort_provider_selection_and_cuda_fallback(
         return _FakeOnnxSession([])
 
     monkeypatch.setattr(ort, "InferenceSession", failing_cuda_ctor)
-    create_onnx_session(onnx_file)
+    with caplog.at_level(logging.INFO, logger=ort_mod.__name__):
+        create_onnx_session(onnx_file)
     assert calls == [
         ["CUDAExecutionProvider", "CPUExecutionProvider"],
         ["CPUExecutionProvider"],
     ]
+    assert any("providers=['CPUExecutionProvider']" in r.message for r in caplog.records)
 
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     assert select_onnx_providers() == ["CPUExecutionProvider"]

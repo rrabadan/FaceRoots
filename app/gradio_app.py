@@ -21,7 +21,9 @@ if os.environ.get("SPACES_ZERO_GPU") == "1":
     try:
         import spaces as _spaces  # noqa: F401
     except ImportError:
-        pass
+        logging.getLogger(__name__).warning(
+            "SPACES_ZERO_GPU=1 is set but 'spaces' could not be imported."
+        )
 
 import gradio as gr  # noqa: E402
 import numpy as np  # noqa: E402
@@ -1072,11 +1074,18 @@ def _run_default_comparison_on_device(
     allowed_model_ids: tuple[str, ...],
 ) -> tuple[str, str, str, list[tuple[np.ndarray, str]], str]:
     """Top-level pickle-safe comparison runner for HF ZeroGPU worker processes."""
+    # Avoid reusing a cached CUDA session across ZeroGPU allocations; weights stay
+    # prefetched on disk outside the GPU call.
+    factory = (
+        create_default_pipeline_factory()
+        if os.environ.get("SPACES_ZERO_GPU") == "1"
+        else _get_default_pipeline_factory()
+    )
     return run_comparison(
         model_id=model_id,
         relatives_input=relatives_input,
         subjects_input=subjects_input,
-        pipeline_factory=_get_default_pipeline_factory(),
+        pipeline_factory=factory,
         allowed_model_ids=allowed_model_ids,
     )
 

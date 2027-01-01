@@ -926,13 +926,30 @@ def test_zerogpu_decorator_and_top_level_runner(monkeypatch: pytest.MonkeyPatch)
     assert gradio_mod._maybe_zero_gpu_decorator(duration=60)(sample) is wrapped_sentinel
     assert recorded_durations == [60]
 
-    # Top-level runner delegates through _get_default_pipeline_factory().
+    # Top-level runner delegates through _get_default_pipeline_factory() locally,
+    # and creates a fresh factory per call under SPACES_ZERO_GPU=1.
     mom = _basis_vec(0)
     dad = _basis_vec(1)
     subject = l2_normalize(0.9 * mom + 0.1 * dad)
-    fake_factory = _make_factory({10: mom, 20: dad, 30: subject})
-    monkeypatch.setattr(gradio_mod, "_get_default_pipeline_factory", lambda: fake_factory)
+    local_factory = _make_factory({10: mom, 20: dad, 30: subject})
+    zero_factory = _make_factory({10: mom, 20: dad, 30: subject})
+    local_calls = 0
+    fresh_calls = 0
 
+    def get_local_factory():
+        nonlocal local_calls
+        local_calls += 1
+        return local_factory
+
+    def get_fresh_factory():
+        nonlocal fresh_calls
+        fresh_calls += 1
+        return zero_factory
+
+    monkeypatch.setattr(gradio_mod, "_get_default_pipeline_factory", get_local_factory)
+    monkeypatch.setattr(gradio_mod, "create_default_pipeline_factory", get_fresh_factory)
+
+    monkeypatch.delenv("SPACES_ZERO_GPU", raising=False)
     status, results_html, warnings_html, gallery, _ = (
         gradio_mod._run_default_comparison_on_device(
             model_id="auraface_v1",
@@ -945,3 +962,13 @@ def test_zerogpu_decorator_and_top_level_runner(monkeypatch: pytest.MonkeyPatch)
     assert "Closest match: Mom" in results_html
     assert warnings_html == ""
     assert len(gallery) == 3
+    assert local_calls == 1 and fresh_calls == 0
+
+    monkeypatch.setenv("SPACES_ZERO_GPU", "1")
+    gradio_mod._run_default_comparison_on_device(
+        model_id="auraface_v1",
+        relatives_input=[("Mom", [_png_bytes(10)]), ("Dad", [_png_bytes(20)])],
+        subjects_input=[("Person to Compare", [_png_bytes(30)])],
+        allowed_model_ids=("auraface_v1",),
+    )
+    assert local_calls == 1 and fresh_calls == 1

@@ -24,8 +24,9 @@ def create_onnx_session(onnx_path: Path) -> Any:
     import onnxruntime as ort
 
     providers = select_onnx_providers()
+    active_fallback = providers
     try:
-        return ort.InferenceSession(str(onnx_path), providers=providers)
+        session = ort.InferenceSession(str(onnx_path), providers=providers)
     except Exception as exc:
         if providers == ["CPUExecutionProvider"]:
             raise
@@ -34,4 +35,10 @@ def create_onnx_session(onnx_path: Path) -> Any:
             providers,
             exc,
         )
-        return ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        active_fallback = ["CPUExecutionProvider"]
+        session = ort.InferenceSession(str(onnx_path), providers=active_fallback)
+
+    get_providers = getattr(session, "get_providers", None)
+    active = get_providers() if callable(get_providers) else active_fallback
+    logger.info("Initialized ONNX session for %s with providers=%s", onnx_path.name, active)
+    return session
