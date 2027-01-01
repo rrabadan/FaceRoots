@@ -532,7 +532,10 @@ def test_eval_families_local_folders_offline(tmp_path: Path) -> None:
     assert "Closest: Dad" in formatted
 
 
-def test_eval_families_subject_prefix_parsing_and_override(tmp_path: Path) -> None:
+def test_eval_families_subject_prefix_parsing_and_override(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert eval_families.parse_subject_prefixes(None) == ("subject", "child")
 
     args = eval_families.build_parser().parse_args(
@@ -573,6 +576,13 @@ def test_eval_families_subject_prefix_parsing_and_override(tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="subject prefix"):
         eval_families.discover_families(families_root, subject_prefixes=("  ",))
+
+    with pytest.raises(SystemExit) as exc_info:
+        eval_families.main(
+            ["--families-dir", str(families_root), "--subject-prefix", ","]
+        )
+    assert exc_info.value.code == 2
+    assert "subject-prefix" in capsys.readouterr().err
 
 
 def test_eval_families_kinfacew_synthetic_mat(tmp_path: Path) -> None:

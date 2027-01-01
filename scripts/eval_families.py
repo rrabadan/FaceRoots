@@ -383,7 +383,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Case-insensitive subfolder prefix(es) identifying subjects in --families-dir "
-            "(repeatable or comma-separated; defaults to 'subject,child')."
+            "(matches any folder name starting with a prefix; repeatable or comma-separated; "
+            "defaults to 'subject,child')."
         ),
     )
     parser.add_argument(
@@ -408,7 +409,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.families_dir is None and args.kinfacew_dir is None:
         print(
             "Nothing to evaluate: pass --families-dir and/or --kinfacew-dir.\n\n"
@@ -422,7 +424,10 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
 
-    subject_prefixes = parse_subject_prefixes(args.subject_prefix)
+    try:
+        subject_prefixes = parse_subject_prefixes(args.subject_prefix)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     detector = create_detector(args.model, cache_dir=args.cache_dir)
     embedder = create_embedder(args.model, cache_dir=args.cache_dir)
