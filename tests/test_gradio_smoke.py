@@ -91,8 +91,14 @@ def test_build_app_succeeds_offline_without_invoking_factory() -> None:
     assert isinstance(app, gr.Blocks)
     assert calls == []
 
-    # Advanced / Debug accordion must be collapsed by default.
+    # Score explainer and Advanced / Debug accordions must be collapsed by default.
     accordions = [c for c in app.blocks.values() if isinstance(c, gr.Accordion)]
+    explainer_accordions = [
+        a for a in accordions if a.label == "How to read these scores (and the math)"
+    ]
+    assert len(explainer_accordions) == 1
+    assert explainer_accordions[0].open is False
+
     debug_accordions = [a for a in accordions if a.label == "Advanced / Debug"]
     assert len(debug_accordions) == 1
     assert debug_accordions[0].open is False
@@ -114,6 +120,11 @@ def test_build_app_succeeds_offline_without_invoking_factory() -> None:
         in text
         for text in markdown_values
     )
+    explainer_text = "\n".join(markdown_values).lower()
+    assert "dna/genetic" in explainer_text
+    assert "mean pairwise cosine" in explainer_text
+    assert "z-score" in explainer_text
+    assert "softmax" in explainer_text
 
 
 def test_build_app_compare_handler_wiring() -> None:

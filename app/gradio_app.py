@@ -183,6 +183,37 @@ DEFAULT_SUBJECT_NAMES: tuple[str, ...] = (
 BADGE_BALANCED = "Balanced / Too close to call"
 BADGE_LOW_MATCH = "Low overall resemblance"
 
+SCORE_EXPLAINER_MD = """### How to read the scores
+
+- **Calibrated Likeness (0–100%)**: Visual similarity relative to an empirical baseline of
+  random unrelated faces (LFW) — **not** a DNA/genetic percentage or kinship probability.
+- **Relative Percentage Split (sums to 100%)**: Compares only the relatives you uploaded
+  against each other, so the split always totals 100% even when all matches are weak.
+- **Badges**: **Balanced / Too close to call** appears when the top two relatives are too close
+  to separate reliably. **Low overall resemblance** appears when no relative scores strongly
+  above the unrelated-face baseline.
+- **Multiple Photos (1–5)**: Uploading varied angles and lighting reduces noise without
+  artificially inflating similarity.
+
+### Behind the math
+
+1. **Alignment & embeddings**: Each detected face is aligned with a 5-point Umeyama transform
+   to a `112×112` RGB crop and encoded into a 512-D L2-normalized embedding vector.
+2. **Unbiased multi-photo similarity**: For photo embedding sets $A$ and $B$, we compute the
+   mean pairwise cosine similarity across all pairs:
+   $$\\bar{c} = \\frac{1}{|A|\\,|B|} \\sum_{i,j} \\hat{a}_i \\cdot \\hat{b}_j$$
+   Unlike comparing mean centroids, $\\mathbb{E}[\\bar{c}]$ does not grow as you add more photos.
+3. **Baseline standardization (z-score)**: Scores are standardized against empirical LFW
+   unrelated-pair statistics:
+   $$z = \\frac{\\bar{c} - \\mu_{\\text{unrel}}}{\\sigma_{\\text{unrel}}}$$
+4. **Calibrated likeness %**: A strictly monotonic logistic map converts $z$ into $(0, 100)$:
+   $$\\text{likeness\\%} = \\frac{100}{1 + e^{-k(z - z_0)}}$$
+5. **Relative split %**: Temperature-scaled softmax over the uploaded relatives' z-scores:
+   $$\\text{split}_r = 100 \\cdot \\frac{e^{z_r / T}}{\\sum_j e^{z_j / T}}$$
+   **Balanced** is triggered when $\\Delta z < \\text{balanced\\_delta\\_z}$ (top two relatives),
+   and **Low overall resemblance** when $\\max(z) < \\text{low\\_match\\_min\\_z}$.
+"""
+
 _RELATIVE_COLORS: tuple[str, ...] = (
     "#2563eb",  # blue
     "#db2777",  # pink
@@ -1091,6 +1122,9 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
         warnings_html = gr.HTML(value="")
         results_html = gr.HTML(value="")
         crops_html = gr.HTML(value="", elem_id="aligned-crops")
+
+        with gr.Accordion("How to read these scores (and the math)", open=False):
+            gr.Markdown(value=SCORE_EXPLAINER_MD)
 
         with gr.Accordion("Advanced / Debug", open=False):
             debug_md = gr.Markdown(
