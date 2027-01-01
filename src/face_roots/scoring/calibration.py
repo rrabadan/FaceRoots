@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -51,8 +52,19 @@ def load_calibration_profile(
     """Load calibration profile JSON if present, otherwise return the fallback default."""
     path = calibration_path_for(model_id, calibration_dir=calibration_dir)
     if not path.exists():
+        warnings.warn(
+            f"Calibration profile not found at {path}; falling back to generic defaults "
+            f"for '{model_id}'.",
+            UserWarning,
+            stacklevel=2,
+        )
         return default_calibration_profile(model_id)
     profile = CalibrationProfile.model_validate_json(path.read_text(encoding="utf-8"))
+    if profile.model_id != model_id:
+        raise ValueError(
+            f"Calibration profile model_id mismatch in {path}: "
+            f"expected '{model_id}', got '{profile.model_id}'"
+        )
     return _validate_finite_profile(profile)
 
 

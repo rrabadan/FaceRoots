@@ -56,6 +56,36 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.clip(dot, -1.0, 1.0))
 
 
+def mean_pairwise_cosine(
+    embeddings_a: Sequence[np.ndarray],
+    embeddings_b: Sequence[np.ndarray],
+) -> float:
+    """Compute the unweighted mean cosine similarity across all pairs (a_i, b_j).
+
+    Unlike cosine(mean(a), mean(b)), the expected value does not grow with the
+    number of photos per person, keeping multi-photo scores comparable to a
+    single-photo unrelated baseline.
+    """
+    if not embeddings_a:
+        raise ValueError("embeddings_a must be non-empty")
+    if not embeddings_b:
+        raise ValueError("embeddings_b must be non-empty")
+
+    norm_a = [l2_normalize(e).astype(np.float64) for e in embeddings_a]
+    norm_b = [l2_normalize(e).astype(np.float64) for e in embeddings_b]
+    expected_shape = norm_a[0].shape
+    for vec in (*norm_a, *norm_b):
+        if vec.shape != expected_shape:
+            raise ValueError(f"Embedding shapes must match, got {expected_shape} and {vec.shape}")
+
+    mat_a = np.stack(norm_a, axis=0)
+    mat_b = np.stack(norm_b, axis=0)
+    mean_cos = float(np.mean(mat_a @ mat_b.T))
+    if not math.isfinite(mean_cos):
+        raise ValueError(f"Mean pairwise cosine similarity is non-finite: {mean_cos}")
+    return float(np.clip(mean_cos, -1.0, 1.0))
+
+
 def z_score(raw_cosine: float, profile: CalibrationProfile) -> float:
     """Standardize raw cosine similarity against the unrelated-pair baseline."""
     raw = float(raw_cosine)
@@ -124,7 +154,14 @@ def score_relatives(
     if not relatives:
         raise ValueError("At least one relative is required for comparison")
 
-    raw_cosines = [cosine_similarity(child.embedding, rel.embedding) for rel in relatives]
+    child_vecs = child.photo_embeddings if child.photo_embeddings else (child.embedding,)
+    raw_cosines = [
+        mean_pairwise_cosine(
+            child_vecs,
+            rel.photo_embeddings if rel.photo_embeddings else (rel.embedding,),
+        )
+        for rel in relatives
+    ]
     z_scores = [z_score(c, profile) for c in raw_cosines]
     likenesses = [calibrated_likeness_pct(z, profile) for z in z_scores]
     shares = relative_shares_pct(z_scores, temperature=profile.softmax_temperature)

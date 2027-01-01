@@ -308,3 +308,57 @@ def test_no_forbidden_imports_in_src() -> None:
                 if top in forbidden:
                     offenders.append(f"{py_file}: from {node.module} import ...")
     assert offenders == [], f"Forbidden imports detected: {offenders}"
+
+
+def test_pipeline_resilience_and_calibration_model_id_guard() -> None:
+    # Mismatched calibration model_id must be rejected.
+    wrong_profile = CalibrationProfile(model_id="buffalo_l")
+    with pytest.raises(ValueError, match="model_id mismatch"):
+        FamilySimilarityPipeline(
+            FakeDetector(),
+            FakeEmbedder(model_id="auraface_v1"),
+            calibration=wrong_profile,
+        )
+
+    # Degenerate landmarks in one photo warn and keep other good photos.
+    def handler(img: np.ndarray) -> list:
+        tag = int(img[0, 0, 0])
+        if tag == 99:
+            return []
+        if tag == 88:
+            from face_roots.types import DetectedFace
+
+            return [
+                DetectedFace(
+                    bbox=(10.0, 10.0, 100.0, 100.0),
+                    score=0.9,
+                    landmarks_5=np.full((5, 2), 50.0, dtype=np.float32),
+                    face_size_px=90.0,
+                )
+            ]
+        return [make_face()]
+
+    pipeline = FamilySimilarityPipeline(FakeDetector(handler=handler), FakeEmbedder())
+    emb = pipeline.embed_person(
+        PersonInput("p1", "Parent", [make_tagged_rgb(88), make_tagged_rgb(10)])
+    )
+    assert emb.num_photos_used == 1
+    assert any("alignment/embedding failed" in w for w in emb.warnings)
+
+    # One faceless child must not cancel results for other valid children.
+    results = pipeline.compare_many(
+        children=[
+            PersonInput("c_bad", "Faceless Child", [make_tagged_rgb(99)]),
+            PersonInput("c_ok", "Valid Child", [make_tagged_rgb(20)]),
+        ],
+        relatives=[
+            PersonInput("r_ok", "Mom", [make_tagged_rgb(10)]),
+            PersonInput("r_bad", "Ghost Relative", [make_tagged_rgb(99)]),
+        ],
+    )
+    assert len(results) == 1
+    assert results[0].child_label == "Valid Child"
+    assert len(results[0].relative_embeddings) == 1
+    joined_warnings = "\n".join(results[0].warnings)
+    assert "Faceless Child" in joined_warnings
+    assert "Ghost Relative" in joined_warnings

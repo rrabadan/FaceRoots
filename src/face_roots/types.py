@@ -54,6 +54,7 @@ class PersonEmbedding:
     num_photos_input: int
     warnings: tuple[str, ...]
     aligned_crops: tuple[np.ndarray, ...]
+    photo_embeddings: tuple[np.ndarray, ...] = ()
 
 
 class CalibrationProfile(BaseModel):

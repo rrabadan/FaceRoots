@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 
 from face_roots.config import MAX_PHOTOS_PER_PERSON, MIN_FACE_PX
 from face_roots.models.align import align_face_112
 from face_roots.scoring.calibration import default_calibration_profile
-from face_roots.scoring.metrics import aggregate_embeddings, score_relatives
+from face_roots.scoring.metrics import aggregate_embeddings, l2_normalize, score_relatives
 from face_roots.types import (
     CalibrationProfile,
     ComparisonResult,
@@ -39,6 +40,11 @@ class FamilySimilarityPipeline:
             if calibration is not None
             else default_calibration_profile(embedder.model_id)
         )
+        if self.calibration.model_id != self.embedder.model_id:
+            raise ValueError(
+                f"Calibration profile model_id mismatch: embedder is '{self.embedder.model_id}', "
+                f"got calibration for '{self.calibration.model_id}'"
+            )
         self.min_face_px = min_face_px
         self.max_photos_per_person = max_photos_per_person
 
@@ -78,8 +84,15 @@ class FamilySimilarityPipeline:
                     f"({selected.face_size_px:.0f}px < {self.min_face_px:.0f}px)"
                 )
 
-            crop = align_face_112(image_rgb, selected.landmarks_5)
-            embedding = self.embedder.embed(crop)
+            try:
+                crop = align_face_112(image_rgb, selected.landmarks_5)
+                embedding = l2_normalize(self.embedder.embed(crop))
+            except ValueError as exc:
+                warnings.append(
+                    f"{person.label} photo #{idx}: alignment/embedding failed ({exc})"
+                )
+                continue
+
             aligned_crops.append(crop)
             usable_embeddings.append(embedding)
 
@@ -95,7 +108,29 @@ class FamilySimilarityPipeline:
             num_photos_input=total_input,
             warnings=tuple(warnings),
             aligned_crops=tuple(aligned_crops),
+            photo_embeddings=tuple(usable_embeddings),
         )
+
+    def _embed_people_resilient(
+        self,
+        people: Sequence[PersonInput],
+    ) -> tuple[list[PersonEmbedding], list[str]]:
+        """Embed a group of people, skipping individuals with zero usable photos."""
+        embedded: list[PersonEmbedding] = []
+        skipped_warnings: list[str] = []
+        errors: list[str] = []
+
+        for person in people:
+            try:
+                embedded.append(self.embed_person(person))
+            except ValueError as exc:
+                skipped_warnings.append(f"{person.label}: skipped ({exc})")
+                errors.append(str(exc))
+
+        if not embedded:
+            raise ValueError("; ".join(errors))
+
+        return embedded, skipped_warnings
 
     def compare(
         self,
@@ -107,8 +142,11 @@ class FamilySimilarityPipeline:
             raise ValueError("At least one relative is required for comparison")
 
         child_emb = self.embed_person(child)
-        relative_embs = [self.embed_person(rel) for rel in relatives]
-        return score_relatives(child_emb, relative_embs, self.calibration)
+        relative_embs, rel_skipped = self._embed_people_resilient(relatives)
+        result = score_relatives(child_emb, relative_embs, self.calibration)
+        if rel_skipped:
+            result = replace(result, warnings=(*result.warnings, *rel_skipped))
+        return result
 
     def compare_many(
         self,
@@ -121,9 +159,14 @@ class FamilySimilarityPipeline:
         if not relatives:
             raise ValueError("At least one relative is required for comparison")
 
-        relative_embs = [self.embed_person(rel) for rel in relatives]
-        results: list[ComparisonResult] = []
-        for child in children:
-            child_emb = self.embed_person(child)
-            results.append(score_relatives(child_emb, relative_embs, self.calibration))
+        relative_embs, rel_skipped = self._embed_people_resilient(relatives)
+        child_embs, child_skipped = self._embed_people_resilient(children)
+
+        results = [
+            score_relatives(child_emb, relative_embs, self.calibration)
+            for child_emb in child_embs
+        ]
+        extra_warnings = (*rel_skipped, *child_skipped)
+        if extra_warnings:
+            results[0] = replace(results[0], warnings=(*results[0].warnings, *extra_warnings))
         return results

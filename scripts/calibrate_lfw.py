@@ -18,7 +18,12 @@ from face_roots.config import (
 )
 from face_roots.models.align import align_face_112
 from face_roots.models.registry import create_detector, create_embedder
-from face_roots.scoring.calibration import fit_unrelated_baseline, save_calibration_profile
+from face_roots.scoring.calibration import (
+    calibration_path_for,
+    fit_unrelated_baseline,
+    load_calibration_profile,
+    save_calibration_profile,
+)
 from face_roots.scoring.metrics import cosine_similarity, l2_normalize
 from face_roots.types import CalibrationProfile, FaceDetector, FaceEmbedder
 
@@ -100,8 +105,12 @@ def _embed_image_cached(
         return None
 
     selected = max(faces, key=lambda f: f.area)
-    crop = align_face_112(rgb, selected.landmarks_5)
-    embedding = l2_normalize(embedder.embed(crop))
+    try:
+        crop = align_face_112(rgb, selected.landmarks_5)
+        embedding = l2_normalize(embedder.embed(crop))
+    except ValueError:
+        cache[index] = None
+        return None
     cache[index] = embedding
     return embedding
 
@@ -235,6 +244,11 @@ def calibrate_from_dataset(
     )
     if not unrelated_list:
         raise RuntimeError("No valid unrelated face pairs could be sampled (all images 0-face?)")
+    if len(unrelated_list) < num_pairs:
+        raise RuntimeError(
+            f"Insufficient unrelated face pairs sampled: got {len(unrelated_list)} "
+            f"of requested {num_pairs}"
+        )
 
     same_list = _sample_same_person_cosines(
         images=images,
@@ -257,7 +271,7 @@ def calibrate_from_dataset(
     else:
         same_mean = float("nan")
         same_std = float("nan")
-        rgb_sanity_ok = True
+        rgb_sanity_ok = same_pairs == 0
 
     num_skipped = sum(1 for emb in cache.values() if emb is None)
     num_embedded = len(cache) - num_skipped
@@ -274,11 +288,16 @@ def calibrate_from_dataset(
     )
 
 
-def format_report(report: CalibrationReport, output_path: Path) -> str:
+def format_report(report: CalibrationReport, output_path: Path | None) -> str:
     """Format a human-readable calibration summary with RGB/BGR sanity check."""
+    saved_line = (
+        f"Saved profile: {output_path}"
+        if output_path is not None
+        else "Saved profile: NOT SAVED (calibration sanity check failed)"
+    )
     lines = [
         f"Model: {report.profile.model_id}",
-        f"Saved profile: {output_path}",
+        saved_line,
         (
             f"Images embedded: {report.num_images_embedded} "
             f"(skipped 0-face: {report.num_images_skipped})"
@@ -306,7 +325,12 @@ def format_report(report: CalibrationReport, output_path: Path) -> str:
                 "Check image channel order (RGB vs BGR), normalization, and landmark alignment."
             )
     else:
-        lines.append("Same-person pairs: skipped (0 sampled)")
+        if report.rgb_sanity_ok:
+            lines.append("Same-person pairs: skipped (0 requested)")
+        else:
+            lines.append(
+                "WARNING: RGB/BGR sanity check FAILED (0 same-person pairs sampled)."
+            )
     return "\n".join(lines)
 
 
@@ -359,8 +383,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     if args.num_pairs < 1:
         raise SystemExit("--num-pairs must be >= 1")
     if args.same_pairs < 0:
@@ -374,6 +398,11 @@ def main() -> None:
     detector = create_detector(args.model, cache_dir=args.cache_dir)
     embedder = create_embedder(args.model, cache_dir=args.cache_dir)
 
+    existing_path = calibration_path_for(args.model, calibration_dir=args.calibration_dir)
+    base_profile: CalibrationProfile | None = None
+    if existing_path.exists():
+        base_profile = load_calibration_profile(args.model, calibration_dir=args.calibration_dir)
+
     report = calibrate_from_dataset(
         model_id=args.model,
         images=images,
@@ -383,10 +412,16 @@ def main() -> None:
         num_pairs=args.num_pairs,
         same_pairs=args.same_pairs,
         seed=args.seed,
+        base_profile=base_profile,
     )
+    if not report.rgb_sanity_ok:
+        print(format_report(report, output_path=None))
+        return 1
+
     output_path = save_calibration_profile(report.profile, calibration_dir=args.calibration_dir)
     print(format_report(report, output_path))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
