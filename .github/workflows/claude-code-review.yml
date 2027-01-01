@@ -12,7 +12,9 @@ on:
 
 jobs:
   claude-review:
-    if: ${{ !github.event.pull_request.draft }}
+    if: >-
+      ${{ !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository}}
     # Optional: Filter by PR author
     # if: |
     #   github.event.pull_request.user.login == 'external-contributor' ||
@@ -20,6 +22,7 @@ jobs:
     #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: read
@@ -32,6 +35,10 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Record start timeout
+        id: start
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Run Claude Code Review
         id: claude-review
         uses: anthropics/claude-code-action@v1
@@ -41,6 +48,28 @@ jobs:
           plugins: 'code-review@claude-code-plugins'
           prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
           claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
+          settings: '{"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}'
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
 
+      - name: Verify a review was posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          STARTED_AT: ${{ steps.start.outputs.at }}
+        run: |
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')
+          if grep -qxF '.github/workflows/claude-code-review.yml' <<< "$files"; then
+            echo "::warning::This PR edits the review workflow, so Claude skips it. Review it manually."
+            exit 0
+          fi
+          summary=$(gh api --paginate "repos/$REPO/issues/$PR/comments?since=$STARTED_AT" \
+            --jq '.[] | select(.user.login == "claude[bot]" and (.body | startswith("## Code review"))) | .id')
+          inline=$(gh api --paginate "repos/$REPO/pulls/$PR/comments?since=$STARTED_AT" \
+            --jq '.[] | select(.user.login == "claude[bot]") | .id')
+          if [ -z "$summary$inline" ]; then
+            echo "::error::Claude finished without posting a review."
+            exit 1
+          fi
+          echo "Claude review found."
