@@ -863,12 +863,16 @@ def test_hf_space_entrypoint_requirements_and_frontmatter() -> None:
     reqs_path = repo_root / "requirements.txt"
     assert reqs_path.is_file()
     reqs_text = reqs_path.read_text(encoding="utf-8").lower()
+    pkg_names: list[str] = []
     for line in reqs_text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         pkg = stripped.split(">=")[0].split("==")[0].split("<")[0].strip()
         assert pkg not in {"torch", "torchvision", "torchaudio", "insightface"}
+        pkg_names.append(pkg)
+    assert "onnxruntime-gpu" in pkg_names
+    assert "onnxruntime" not in pkg_names
 
     readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
     assert readme_text.startswith("---\n")
@@ -886,3 +890,85 @@ def test_hf_space_entrypoint_requirements_and_frontmatter() -> None:
     assert fm_map["colorTo"].strip() in allowed_colors
     assert fm_map["python_version"].strip() == '"3.12"'
     assert len(fm_map["short_description"].strip()) <= 60
+
+
+def test_zerogpu_decorator_and_top_level_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    import app.gradio_app as gradio_mod
+
+    # Local mode (SPACES_ZERO_GPU unset) returns identity decorator.
+    monkeypatch.delenv("SPACES_ZERO_GPU", raising=False)
+
+    def sample(x: int) -> int:
+        return x + 1
+
+    assert gradio_mod._maybe_zero_gpu_decorator(duration=60)(sample) is sample
+
+    # ZeroGPU mode applies spaces.GPU(duration=60).
+    recorded_durations: list[int] = []
+    wrapped_sentinel = object()
+
+    fake_spaces = types.ModuleType("spaces")
+
+    def fake_gpu(*, duration: int = 60):
+        recorded_durations.append(duration)
+
+        def _dec(fn):
+            return wrapped_sentinel
+
+        return _dec
+
+    fake_spaces.GPU = fake_gpu  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "spaces", fake_spaces)
+    monkeypatch.setenv("SPACES_ZERO_GPU", "1")
+    assert gradio_mod._maybe_zero_gpu_decorator(duration=60)(sample) is wrapped_sentinel
+    assert recorded_durations == [60]
+
+    # Top-level runner delegates through _get_default_pipeline_factory() locally,
+    # and creates a fresh factory per call under SPACES_ZERO_GPU=1.
+    mom = _basis_vec(0)
+    dad = _basis_vec(1)
+    subject = l2_normalize(0.9 * mom + 0.1 * dad)
+    local_factory = _make_factory({10: mom, 20: dad, 30: subject})
+    zero_factory = _make_factory({10: mom, 20: dad, 30: subject})
+    local_calls = 0
+    fresh_calls = 0
+
+    def get_local_factory():
+        nonlocal local_calls
+        local_calls += 1
+        return local_factory
+
+    def get_fresh_factory():
+        nonlocal fresh_calls
+        fresh_calls += 1
+        return zero_factory
+
+    monkeypatch.setattr(gradio_mod, "_get_default_pipeline_factory", get_local_factory)
+    monkeypatch.setattr(gradio_mod, "create_default_pipeline_factory", get_fresh_factory)
+
+    monkeypatch.delenv("SPACES_ZERO_GPU", raising=False)
+    status, results_html, warnings_html, gallery, _ = (
+        gradio_mod._run_default_comparison_on_device(
+            model_id="auraface_v1",
+            relatives_input=[("Mom", [_png_bytes(10)]), ("Dad", [_png_bytes(20)])],
+            subjects_input=[("Person to Compare", [_png_bytes(30)])],
+            allowed_model_ids=("auraface_v1",),
+        )
+    )
+    assert "AuraFace" in status
+    assert "Closest match: Mom" in results_html
+    assert warnings_html == ""
+    assert len(gallery) == 3
+    assert local_calls == 1 and fresh_calls == 0
+
+    monkeypatch.setenv("SPACES_ZERO_GPU", "1")
+    gradio_mod._run_default_comparison_on_device(
+        model_id="auraface_v1",
+        relatives_input=[("Mom", [_png_bytes(10)]), ("Dad", [_png_bytes(20)])],
+        subjects_input=[("Person to Compare", [_png_bytes(30)])],
+        allowed_model_ids=("auraface_v1",),
+    )
+    assert local_calls == 1 and fresh_calls == 1

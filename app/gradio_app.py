@@ -16,9 +16,18 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-import gradio as gr
-import numpy as np
-from PIL import Image, ImageOps, UnidentifiedImageError
+# ZeroGPU requires `spaces` to be imported before `gradio`.
+if os.environ.get("SPACES_ZERO_GPU") == "1":
+    try:
+        import spaces as _spaces  # noqa: F401
+    except ImportError:
+        logging.getLogger(__name__).warning(
+            "SPACES_ZERO_GPU=1 is set but 'spaces' could not be imported."
+        )
+
+import gradio as gr  # noqa: E402
+import numpy as np  # noqa: E402
+from PIL import Image, ImageOps, UnidentifiedImageError  # noqa: E402
 
 from face_roots.config import (
     DEFAULT_CACHE_DIR,
@@ -43,7 +52,33 @@ logger = logging.getLogger(__name__)
 
 _MANAGED_TEMP_DIR: Path | None = None
 _MANAGED_TEMP_LOCK = threading.Lock()
+_DEFAULT_FACTORY: PipelineFactory | None = None
+_DEFAULT_FACTORY_LOCK = threading.Lock()
 _GRADIO_DELETE_CACHE: tuple[int, int] = (60, 60)
+
+
+def _maybe_zero_gpu_decorator(duration: int = 60) -> Callable[[Callable[..., Any]], Any]:
+    """Return ``spaces.GPU(duration=...)`` on HF ZeroGPU Spaces, else identity."""
+    if os.environ.get("SPACES_ZERO_GPU") == "1":
+        try:
+            import spaces
+
+            return spaces.GPU(duration=duration)
+        except ImportError:
+            logger.warning(
+                "SPACES_ZERO_GPU=1 is set but the 'spaces' package is not installed; "
+                "running without @spaces.GPU."
+            )
+    return lambda fn: fn
+
+
+def _get_default_pipeline_factory() -> PipelineFactory:
+    """Lazily initialize and cache the process-wide default pipeline factory."""
+    global _DEFAULT_FACTORY
+    with _DEFAULT_FACTORY_LOCK:
+        if _DEFAULT_FACTORY is None:
+            _DEFAULT_FACTORY = create_default_pipeline_factory()
+        return _DEFAULT_FACTORY
 
 
 def _cleanup_managed_temp_dir() -> None:
@@ -1031,6 +1066,30 @@ def run_comparison(
     return status_md, results_html, warnings_html, gallery_items, debug_md
 
 
+@_maybe_zero_gpu_decorator(duration=60)
+def _run_default_comparison_on_device(
+    model_id: str,
+    relatives_input: list[tuple[str, list[Any] | None]],
+    subjects_input: list[tuple[str, list[Any] | None]],
+    allowed_model_ids: tuple[str, ...],
+) -> tuple[str, str, str, list[tuple[np.ndarray, str]], str]:
+    """Top-level pickle-safe comparison runner for HF ZeroGPU worker processes."""
+    # Avoid reusing a cached CUDA session across ZeroGPU allocations; weights stay
+    # prefetched on disk outside the GPU call.
+    factory = (
+        create_default_pipeline_factory()
+        if os.environ.get("SPACES_ZERO_GPU") == "1"
+        else _get_default_pipeline_factory()
+    )
+    return run_comparison(
+        model_id=model_id,
+        relatives_input=relatives_input,
+        subjects_input=subjects_input,
+        pipeline_factory=factory,
+        allowed_model_ids=allowed_model_ids,
+    )
+
+
 def _update_slot_visibility(count: int, max_slots: int) -> list[dict[str, Any]]:
     """Return Gradio visibility updates for slot containers 0..max_slots-1."""
     clamped = max(1, min(max_slots, count))
@@ -1049,9 +1108,6 @@ def build_app(
     default_model = DEFAULT_MODEL_ID if DEFAULT_MODEL_ID in allowed else allowed[0]
     show_notice = (
         is_hosted_space() if show_public_space_notice is None else show_public_space_notice
-    )
-    factory = (
-        pipeline_factory if pipeline_factory is not None else create_default_pipeline_factory()
     )
 
     with gr.Blocks(
@@ -1283,13 +1339,23 @@ def build_app(
             ]
             all_upload_items = (*subject_files, *rel_files)
             try:
-                status, results, warns, gallery_items, debug = run_comparison(
-                    model_id=model_id,
-                    relatives_input=relatives_input,
-                    subjects_input=subjects_input,
-                    pipeline_factory=factory,
-                    allowed_model_ids=allowed,
-                )
+                if pipeline_factory is None:
+                    status, results, warns, gallery_items, debug = (
+                        _run_default_comparison_on_device(
+                            model_id=model_id,
+                            relatives_input=relatives_input,
+                            subjects_input=subjects_input,
+                            allowed_model_ids=allowed,
+                        )
+                    )
+                else:
+                    status, results, warns, gallery_items, debug = run_comparison(
+                        model_id=model_id,
+                        relatives_input=relatives_input,
+                        subjects_input=subjects_input,
+                        pipeline_factory=pipeline_factory,
+                        allowed_model_ids=allowed,
+                    )
                 crops = _render_crops_html(gallery_items)
             finally:
                 cache_path = _resolve_gradio_cache_dir(demo)
@@ -1369,8 +1435,14 @@ def main(
         allowed_model_ids=allowed,
         show_public_space_notice=show_public_space_notice,
     )
+    launch_kwargs: dict[str, Any] = {
+        "css": APP_CSS,
+        "max_file_size": MAX_UPLOAD_BYTES,
+    }
+    if is_hosted_space():
+        launch_kwargs["ssr_mode"] = False
     try:
-        demo.launch(css=APP_CSS, max_file_size=MAX_UPLOAD_BYTES)
+        demo.launch(**launch_kwargs)
     finally:
         if is_main_thread:
             signal.signal(
