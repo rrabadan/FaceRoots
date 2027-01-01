@@ -21,6 +21,7 @@ from app.gradio_app import (
     configure_gradio_temp_dir,
     decode_image_to_rgb,
     format_license_badge,
+    resolve_allowed_model_ids,
     run_comparison,
 )
 from face_roots.config import DEFAULT_MODEL_ID, EMBEDDING_DIM
@@ -743,3 +744,102 @@ def test_cleanup_cache_dir_fallback_and_unlink_warning_logged(
     assert any(
         "locked.png" in r.message and "permission denied" in r.message for r in caplog.records
     )
+
+
+def test_allowed_model_ids_restricts_ui_and_rejects_disallowed_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SPACE_ID", raising=False)
+    monkeypatch.delenv("FACEROOTS_ALLOWED_MODELS", raising=False)
+
+    # Local default exposes both models and hides Public Space Notice.
+    local_app = build_app(pipeline_factory=_make_factory({}))
+    local_dd = next(b for b in local_app.blocks.values() if isinstance(b, gr.Dropdown))
+    assert [value for _, value in local_dd.choices] == ["auraface_v1", "buffalo_l"]
+    assert local_dd.interactive is True
+    local_html = [b.value for b in local_app.blocks.values() if isinstance(b, gr.HTML) and b.value]
+    assert not any("Public Space Notice" in v for v in local_html)
+
+    # Explicit AuraFace-only restriction hides buffalo_l and blocks backend calls.
+    calls: list[str] = []
+    restricted_app = build_app(
+        pipeline_factory=_make_factory({}, calls=calls),
+        allowed_model_ids=("auraface_v1",),
+    )
+    dd = next(b for b in restricted_app.blocks.values() if isinstance(b, gr.Dropdown))
+    assert [value for _, value in dd.choices] == ["auraface_v1"]
+    assert dd.value == "auraface_v1"
+    assert dd.interactive is False
+
+    status, err_html, _, gallery, _ = run_comparison(
+        model_id="buffalo_l",
+        relatives_input=[("Relative 1", [_png_bytes(10)])],
+        subjects_input=[("Person to Compare", [_png_bytes(20)])],
+        pipeline_factory=_make_factory({}, calls=calls),
+        allowed_model_ids=("auraface_v1",),
+    )
+    assert "Error" in status
+    assert "not enabled" in err_html
+    assert gallery == []
+    assert calls == []
+
+    # Handler also enforces allowed_model_ids against crafted model IDs.
+    compare_dep = next(
+        dep for dep in restricted_app.fns.values() if dep.fn.__name__ == "_handle_compare"
+    )
+    status_h, err_h, *_ = compare_dep.fn(
+        "buffalo_l",
+        1,
+        2,
+        "Person to Compare",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        [_png_bytes(20)],
+        None,
+        None,
+        None,
+        "Relative 1",
+        "Relative 2",
+        "Relative 3",
+        "Relative 4",
+        "Relative 5",
+        "Relative 6",
+        [_png_bytes(10)],
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    assert "Error" in status_h
+    assert "not enabled" in err_h
+    assert calls == []
+
+
+def test_space_id_and_env_allowed_models_behavior(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPACE_ID", "owner/FaceRoots")
+    monkeypatch.delenv("FACEROOTS_ALLOWED_MODELS", raising=False)
+
+    assert resolve_allowed_model_ids() == ("auraface_v1",)
+    space_app = build_app(pipeline_factory=_make_factory({}))
+    dd = next(b for b in space_app.blocks.values() if isinstance(b, gr.Dropdown))
+    assert [value for _, value in dd.choices] == ["auraface_v1"]
+    assert dd.interactive is False
+
+    html_values = [b.value for b in space_app.blocks.values() if isinstance(b, gr.HTML) and b.value]
+    notice = next(v for v in html_values if "Public Space Notice" in v)
+    assert "local" in notice.lower()
+    assert "children" in notice.lower()
+
+    # FACEROOTS_ALLOWED_MODELS overrides SPACE_ID default.
+    monkeypatch.setenv("FACEROOTS_ALLOWED_MODELS", "auraface_v1, buffalo_l, auraface_v1")
+    assert resolve_allowed_model_ids() == ("auraface_v1", "buffalo_l")
+
+    monkeypatch.setenv("FACEROOTS_ALLOWED_MODELS", " , ")
+    with pytest.raises(ValueError, match="At least one valid model_id"):
+        resolve_allowed_model_ids()
+
+    monkeypatch.setenv("FACEROOTS_ALLOWED_MODELS", "unknown_model")
+    with pytest.raises(KeyError, match="Unknown model_id"):
+        resolve_allowed_model_ids()
