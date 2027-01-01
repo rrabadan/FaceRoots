@@ -14,6 +14,8 @@ short_description: Ephemeral family facial resemblance PoC (AuraFace ONNX)
 
 # FaceRoots
 
+[![Live Demo on Hugging Face Spaces](https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-md.svg)](https://huggingface.co/spaces/irabadan/FaceRoots)
+
 Ephemeral computer-vision Proof of Concept (PoC) that compares 1+ people (subjects) against 2+ relatives (parents, grandparents, siblings, aunts/uncles, etc.) using 1–5 face photos per person and outputs:
 
 1. **Calibrated per-relative likeness (0–100%)** anchored against an empirical LFW unrelated-face baseline.
@@ -78,7 +80,9 @@ Key PoC capabilities:
 
 ## Hugging Face Space Deployment
 
-FaceRoots is prepared for deployment as a CPU-only Gradio Space using:
+Live public demo: **[huggingface.co/spaces/irabadan/FaceRoots](https://huggingface.co/spaces/irabadan/FaceRoots)**
+
+FaceRoots is deployed as a ZeroGPU Gradio Space (ONNX Runtime with CUDA/CPU fallback) using:
 - **Entrypoint**: [`app/hf_space.py`](app/hf_space.py) (configured via `app_file` in the YAML frontmatter above; avoids shadowing the `app/` package).
 - **Dependencies**: [`requirements.txt`](requirements.txt) (pure-wheel runtime dependencies only — zero PyTorch, zero `insightface`).
 - **Model restriction**: Hosted Space runs Apache-2.0 **`auraface_v1`** only (`buffalo_l` stays available for local non-commercial comparison). Weights are prefetched at container startup in `main()`, while imports and `build_app()` remain offline-safe.
