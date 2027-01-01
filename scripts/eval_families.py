@@ -60,7 +60,7 @@ def load_image_rgb(path: Path) -> np.ndarray:
     with Image.open(path) as img:
         try:
             transposed = ImageOps.exif_transpose(img)
-        except Exception:
+        except (OSError, ValueError, SyntaxError, KeyError, TypeError, AttributeError):
             transposed = img
         return np.ascontiguousarray(transposed.convert("RGB"), dtype=np.uint8)
 

@@ -345,20 +345,39 @@ def test_pipeline_resilience_and_calibration_model_id_guard() -> None:
     assert emb.num_photos_used == 1
     assert any("alignment/embedding failed" in w for w in emb.warnings)
 
-    # One faceless child must not cancel results for other valid children.
+    # One faceless child in the middle must not cancel or misalign other valid children.
     results = pipeline.compare_many(
         children=[
+            PersonInput("c1", "Child 1", [make_tagged_rgb(20)]),
             PersonInput("c_bad", "Faceless Child", [make_tagged_rgb(99)]),
-            PersonInput("c_ok", "Valid Child", [make_tagged_rgb(20)]),
+            PersonInput("c3", "Child 3", [make_tagged_rgb(21)]),
         ],
         relatives=[
             PersonInput("r_ok", "Mom", [make_tagged_rgb(10)]),
             PersonInput("r_bad", "Ghost Relative", [make_tagged_rgb(99)]),
         ],
     )
-    assert len(results) == 1
-    assert results[0].child_label == "Valid Child"
-    assert len(results[0].relative_embeddings) == 1
-    joined_warnings = "\n".join(results[0].warnings)
-    assert "Faceless Child" in joined_warnings
-    assert "Ghost Relative" in joined_warnings
+    assert [r.child_id for r in results] == ["c1", "c3"]
+    assert [r.child_label for r in results] == ["Child 1", "Child 3"]
+    assert all(len(r.relative_embeddings) == 1 for r in results)
+    # Relative skip warning propagates to EVERY child result.
+    assert all("Ghost Relative" in "\n".join(r.warnings) for r in results)
+    # Child skip warning is preserved on results[0].
+    assert "Faceless Child" in "\n".join(results[0].warnings)
+
+
+def test_pipeline_loads_committed_calibration_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    pipeline = FamilySimilarityPipeline(FakeDetector(), FakeEmbedder(model_id="auraface_v1"))
+    assert pipeline.calibration.model_id == "auraface_v1"
+    assert pipeline.calibration.num_pairs > 0
+
+    with pytest.warns(UserWarning, match="Calibration profile not found"):
+        fallback_pipeline = FamilySimilarityPipeline(
+            FakeDetector(),
+            FakeEmbedder(model_id="uncalibrated_test_model"),
+        )
+    assert fallback_pipeline.calibration.num_pairs == 0

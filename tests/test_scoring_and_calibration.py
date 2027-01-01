@@ -787,3 +787,76 @@ def test_calibrate_lfw_refuses_overwrite_on_failure_and_preserves_custom_slope(
     reloaded = load_calibration_profile("auraface_v1", calibration_dir=cal_dir)
     assert reloaded.logistic_slope == pytest.approx(1.25)
     assert reloaded.num_pairs == 10
+
+
+def test_calibrate_lfw_zero_same_pairs_and_mismatched_existing_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    images = [make_tagged_rgb(tag, width=128, height=128) for tag in range(4)]
+    targets = np.array([0, 1, 2, 3])  # 1 photo per identity -> 0 same-person pairs possible
+    vecs = {i: _basis(i) for i in range(4)}
+
+    # 1. same_pairs=0 -> sanity passes, report says "0 requested".
+    report_req0 = calibrate_lfw.calibrate_from_dataset(
+        model_id="auraface_v1",
+        images=images,
+        targets=targets,
+        detector=_CountingDetector(),
+        embedder=_CountingEmbedder(vecs),
+        num_pairs=4,
+        same_pairs=0,
+        seed=1,
+    )
+    assert report_req0.rgb_sanity_ok is True
+    assert "skipped (0 requested)" in calibrate_lfw.format_report(
+        report_req0, tmp_path / "auraface_v1.json"
+    )
+
+    # 2. same_pairs=4 requested but 0 sampled -> sanity FAILS.
+    report_sampled0 = calibrate_lfw.calibrate_from_dataset(
+        model_id="auraface_v1",
+        images=images,
+        targets=targets,
+        detector=_CountingDetector(),
+        embedder=_CountingEmbedder(vecs),
+        num_pairs=4,
+        same_pairs=4,
+        seed=1,
+    )
+    assert report_sampled0.rgb_sanity_ok is False
+    text_fail = calibrate_lfw.format_report(report_sampled0, None)
+    assert "NOT SAVED" in text_fail
+    assert "0 same-person pairs sampled" in text_fail
+
+    # 3. Existing profile with wrong model_id exits 1 with friendly stderr error.
+    cal_dir = tmp_path / "cal_bad"
+    cal_dir.mkdir()
+    (cal_dir / "auraface_v1.json").write_text(
+        CalibrationProfile(model_id="buffalo_l").model_dump_json(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(calibrate_lfw, "load_lfw_dataset", lambda data_home: (images, targets))
+    monkeypatch.setattr(
+        calibrate_lfw, "create_detector", lambda model_id, cache_dir: _CountingDetector()
+    )
+    monkeypatch.setattr(
+        calibrate_lfw, "create_embedder", lambda model_id, cache_dir: _CountingEmbedder(vecs)
+    )
+    rc_mismatch = calibrate_lfw.main(
+        [
+            "--model",
+            "auraface_v1",
+            "--num-pairs",
+            "4",
+            "--same-pairs",
+            "0",
+            "--calibration-dir",
+            str(cal_dir),
+            "--data-home",
+            str(tmp_path / "lfw"),
+        ]
+    )
+    assert rc_mismatch == 1
+    assert "model_id mismatch" in capsys.readouterr().err

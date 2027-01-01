@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -401,7 +402,16 @@ def main(argv: list[str] | None = None) -> int:
     existing_path = calibration_path_for(args.model, calibration_dir=args.calibration_dir)
     base_profile: CalibrationProfile | None = None
     if existing_path.exists():
-        base_profile = load_calibration_profile(args.model, calibration_dir=args.calibration_dir)
+        try:
+            base_profile = load_calibration_profile(
+                args.model, calibration_dir=args.calibration_dir
+            )
+        except (ValueError, OSError) as exc:
+            print(
+                f"Error loading existing calibration profile {existing_path}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
 
     report = calibrate_from_dataset(
         model_id=args.model,

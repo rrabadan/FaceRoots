@@ -9,7 +9,7 @@ import numpy as np
 
 from face_roots.config import MAX_PHOTOS_PER_PERSON, MIN_FACE_PX
 from face_roots.models.align import align_face_112
-from face_roots.scoring.calibration import default_calibration_profile
+from face_roots.scoring.calibration import load_calibration_profile
 from face_roots.scoring.metrics import aggregate_embeddings, l2_normalize, score_relatives
 from face_roots.types import (
     CalibrationProfile,
@@ -38,7 +38,7 @@ class FamilySimilarityPipeline:
         self.calibration = (
             calibration
             if calibration is not None
-            else default_calibration_profile(embedder.model_id)
+            else load_calibration_profile(embedder.model_id)
         )
         if self.calibration.model_id != self.embedder.model_id:
             raise ValueError(
@@ -166,7 +166,10 @@ class FamilySimilarityPipeline:
             score_relatives(child_emb, relative_embs, self.calibration)
             for child_emb in child_embs
         ]
-        extra_warnings = (*rel_skipped, *child_skipped)
-        if extra_warnings:
-            results[0] = replace(results[0], warnings=(*results[0].warnings, *extra_warnings))
+        if rel_skipped:
+            results = [
+                replace(res, warnings=(*res.warnings, *rel_skipped)) for res in results
+            ]
+        if child_skipped:
+            results[0] = replace(results[0], warnings=(*results[0].warnings, *child_skipped))
         return results
