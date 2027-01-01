@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# ZeroGPU requires `spaces` to be imported before `gradio`.
+if os.environ.get("SPACES_ZERO_GPU") == "1":
+    try:
+        import spaces as _spaces  # noqa: F401
+    except ImportError:
+        pass
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC_DIR = _REPO_ROOT / "src"

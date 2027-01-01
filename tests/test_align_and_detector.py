@@ -555,11 +555,48 @@ def test_scrfd_detector_uses_cpu_provider(
 
     import onnxruntime as ort
 
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     monkeypatch.setattr(ort, "InferenceSession", fake_session_ctor)
     detector = det_mod.SCRFDDetector(onnx_path=onnx_file)
     assert recorded["path"] == str(onnx_file)
     assert recorded["providers"] == ["CPUExecutionProvider"]
     assert detector.detect(np.zeros((640, 640, 3), dtype=np.uint8)) == []
+
+
+def test_ort_provider_selection_and_cuda_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import onnxruntime as ort
+
+    from face_roots.models._ort import create_onnx_session, select_onnx_providers
+
+    monkeypatch.setattr(
+        ort,
+        "get_available_providers",
+        lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    )
+    assert select_onnx_providers() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    calls: list[list[str] | None] = []
+    onnx_file = tmp_path / "model.onnx"
+    onnx_file.write_bytes(b"fake-onnx")
+
+    def failing_cuda_ctor(path: str, providers: list[str] | None = None) -> _FakeOnnxSession:
+        calls.append(providers)
+        if providers and "CUDAExecutionProvider" in providers:
+            raise RuntimeError("CUDA driver unavailable")
+        return _FakeOnnxSession([])
+
+    monkeypatch.setattr(ort, "InferenceSession", failing_cuda_ctor)
+    create_onnx_session(onnx_file)
+    assert calls == [
+        ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        ["CPUExecutionProvider"],
+    ]
+
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    assert select_onnx_providers() == ["CPUExecutionProvider"]
 
 
 # ---------------------------------------------------------------------------
@@ -658,6 +695,7 @@ def test_onnx_face_embedder_uses_cpu_provider(
 
     import onnxruntime as ort
 
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     monkeypatch.setattr(ort, "InferenceSession", fake_session_ctor)
     embedder = emb_mod.OnnxFaceEmbedder(model_id="buffalo_l", onnx_path=onnx_file)
     assert recorded["path"] == str(onnx_file)

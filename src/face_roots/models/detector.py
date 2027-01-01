@@ -10,6 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from face_roots.models._ort import create_onnx_session
 from face_roots.types import DetectedFace
 
 DEFAULT_STRIDES: tuple[int, ...] = (8, 16, 32)
@@ -347,12 +348,7 @@ class SCRFDDetector:
         else:
             if not self.onnx_path.is_file():
                 raise FileNotFoundError(f"Detector ONNX file not found: {self.onnx_path}")
-            import onnxruntime as ort
-
-            self._session = ort.InferenceSession(
-                str(self.onnx_path),
-                providers=["CPUExecutionProvider"],
-            )
+            self._session = create_onnx_session(self.onnx_path)
 
         self._input_name = self._session.get_inputs()[0].name
 
