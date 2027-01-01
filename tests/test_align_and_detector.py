@@ -372,7 +372,8 @@ def test_scrfd_detector_preprocess_and_protocol() -> None:
     faces = detector.detect(image)
     assert faces == []
 
-    assert len(fake_session.calls) == 1
+    # 0 faces on pass 1 triggers a single padded retry (2 total session calls).
+    assert len(fake_session.calls) == 2
     _, feed = fake_session.calls[0]
     blob = feed["input.1"]
     assert blob.shape == (1, 3, 640, 640)
@@ -383,6 +384,80 @@ def test_scrfd_detector_preprocess_and_protocol() -> None:
     assert blob[0, 2, 10, 10] == pytest.approx((0.0 - 127.5) / 128.0, abs=1e-5)
     # Zero-padded bottom region becomes (0 - 127.5) / 128.0.
     assert blob[0, 0, 500, 10] == pytest.approx((0.0 - 127.5) / 128.0, abs=1e-5)
+
+
+def test_scrfd_detector_padded_retry_unpads_coordinates_and_skips_when_found() -> None:
+    empty_out = _build_empty_scrfd_outputs()
+    padded_out = _build_empty_scrfd_outputs()
+    # Original image 400x400, pad_retry_ratio=0.25 -> pad=100 -> padded 600x600.
+    # Stride 32 row=10, col=10 -> center (320, 320) in 640x640 canvas.
+    # Scale = 640/600, so padded coords = (300, 300), orig coords = (200, 200).
+    row_s32 = (10 * 20 + 10) * 2
+    kps_dist = np.array([[-16, -16], [16, -16], [0, 0], [-12, 16], [12, 16]], dtype=np.float32)
+    _set_anchor_detection(
+        padded_out,
+        stride_idx=2,
+        anchor_row=row_s32,
+        score=0.95,
+        bbox_dist_px=(64.0, 64.0, 64.0, 64.0),
+        kps_dist_px=kps_dist,
+    )
+
+    class _SequenceSession:
+        def __init__(self, seq: list[list[np.ndarray]]) -> None:
+            self._seq = seq
+            self.calls = 0
+
+        def get_inputs(self) -> list[_FakeTensorMeta]:
+            return [_FakeTensorMeta("input.1")]
+
+        def run(self, output_names, input_feed) -> list[np.ndarray]:
+            out = self._seq[self.calls]
+            self.calls += 1
+            return out
+
+    seq_sess = _SequenceSession([empty_out, padded_out])
+    det = det_mod.SCRFDDetector(onnx_path=Path("dummy.onnx"), session=seq_sess)
+    faces = det.detect(np.zeros((400, 400, 3), dtype=np.uint8))
+    assert seq_sess.calls == 2
+    assert len(faces) == 1
+    assert np.allclose(faces[0].bbox, (140.0, 140.0, 260.0, 260.0), atol=1.0)
+    assert np.allclose(faces[0].landmarks_5[2], (200.0, 200.0), atol=1.0)
+
+    # When face is detected on pass 1, retry must not run.
+    seq_sess_hit = _SequenceSession([padded_out, empty_out])
+    det_hit = det_mod.SCRFDDetector(onnx_path=Path("dummy.onnx"), session=seq_sess_hit)
+    assert len(det_hit.detect(np.zeros((400, 400, 3), dtype=np.uint8))) == 1
+    assert seq_sess_hit.calls == 1
+
+
+def test_align_face_112_antialias_downscale_on_large_noisy_image() -> None:
+    import cv2
+
+    dst = align_mod.ARCFACE_DST_LANDMARKS_112.astype(np.float64)
+    # Build smooth 250x250 gradient image, upscale 10x to 2500x2500, and add heavy noise.
+    ys, xs = np.mgrid[:250, :250]
+    base = np.stack(
+        [
+            np.clip(xs, 0, 255),
+            np.clip(ys, 0, 255),
+            np.clip((xs + ys) // 2, 0, 255),
+        ],
+        axis=-1,
+    ).astype(np.uint8)
+    big = cv2.resize(base, (2500, 2500), interpolation=cv2.INTER_CUBIC)
+    rng = np.random.default_rng(123)
+    noisy_big = np.clip(big.astype(np.float32) + rng.normal(0, 35, big.shape), 0, 255).astype(
+        np.uint8
+    )
+
+    lm_small = dst * 1.5 + np.array([40.0, 40.0], dtype=np.float64)
+    lm_big = lm_small * 10.0
+
+    ref_crop = align_mod.align_face_112(base, lm_small)
+    aligned_big = align_mod.align_face_112(noisy_big, lm_big)
+    mae = float(np.mean(np.abs(aligned_big.astype(np.float32) - ref_crop.astype(np.float32))))
+    assert mae < 10.0
 
 
 def test_scrfd_detector_uses_cpu_provider(

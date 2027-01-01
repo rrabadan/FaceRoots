@@ -87,9 +87,30 @@ def align_face_112(image_rgb: np.ndarray, landmarks_5: np.ndarray) -> np.ndarray
         raise ValueError(f"Expected uint8 RGB image, got dtype {image_rgb.dtype}")
 
     transform = estimate_alignment_matrix(landmarks_5)
+    scale = float(np.linalg.norm(transform[:, 0]))
+    work_image = image_rgb
+    work_transform = transform
+
+    if scale < 0.5:
+        orig_h, orig_w = image_rgb.shape[:2]
+        new_w = max(1, int(round(orig_w * scale)))
+        new_h = max(1, int(round(orig_h * scale)))
+        if new_w < orig_w or new_h < orig_h:
+            work_image = cv2.resize(image_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+            sx = float(new_w) / float(orig_w)
+            sy = float(new_h) / float(orig_h)
+            work_transform = transform.copy()
+            work_transform[:, 0] = transform[:, 0] / sx
+            work_transform[:, 1] = transform[:, 1] / sy
+            work_transform[:, 2] = (
+                transform[:, 2]
+                + transform[:, 0] * (0.5 / sx - 0.5)
+                + transform[:, 1] * (0.5 / sy - 0.5)
+            )
+
     aligned = cv2.warpAffine(
-        image_rgb,
-        transform,
+        work_image,
+        work_transform,
         (ALIGNED_SIZE, ALIGNED_SIZE),
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
