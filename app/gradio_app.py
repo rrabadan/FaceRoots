@@ -975,8 +975,8 @@ def build_app(pipeline_factory: PipelineFactory | None = None) -> gr.Blocks:
             "<strong>Ephemeral Privacy Design:</strong> "
             "The web interface stores temporary uploads in RAM-backed storage "
             "(<code>/dev/shm</code> when available) and deletes them immediately after each run "
-            "(with a 60s cleanup backstop for unsubmitted uploads). Inference runs on CPU via pure "
-            "ONNX, renders "
+            "(with a ~1–2 min cleanup backstop for unsubmitted uploads). Inference runs on CPU "
+            "via pure ONNX, renders "
             "aligned face crops inline without saving crop files, and discards image arrays "
             "after scoring. When hosted remotely, photos are sent to that server for ephemeral "
             "processing."
@@ -1216,7 +1216,10 @@ def main() -> None:
         demo.launch(css=APP_CSS, max_file_size=MAX_UPLOAD_BYTES)
     finally:
         if is_main_thread:
-            signal.signal(signal.SIGTERM, prev_sigterm)
+            signal.signal(
+                signal.SIGTERM,
+                prev_sigterm if prev_sigterm is not None else signal.SIG_DFL,
+            )
         _cleanup_managed_temp_dir()
 
 
